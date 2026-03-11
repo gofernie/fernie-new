@@ -1,0 +1,194 @@
+---
+// File: src/components/RVEmbed.astro
+const {
+  block,
+  listing, // detail mode (full listing key/slug)
+  mls,     // numeric MLS
+  rv_url,
+  minHeight = "580px",
+  showSkeleton = true,
+  framed = false,
+} = Astro.props as {
+  block?: string;
+  listing?: string;
+  mls?: string;
+  rv_url?: string;
+  minHeight?: string;
+  showSkeleton?: boolean;
+  framed?: boolean;
+};
+
+const s = (v: any) => String(v ?? "").trim();
+
+/* Choose embed mode */
+const safeBlock = s(block ?? rv_url);
+const safeListing = s(listing);
+const safeMls = s(mls);
+
+const mode = (safeListing || safeMls) ? "listing" : "block";
+const safeVal = safeListing || safeMls || safeBlock;
+
+/* detect numeric MLS */
+const isNumericMls = /^\d{6,10}$/.test(safeVal);
+
+/* Unique DOM id */
+const safeId = safeVal.replace(/[^a-z0-9-]/gi, "").toLowerCase() || "rv";
+const id = `rv-${mode}-${safeId}`;
+
+/* Script src (env override) */
+const EMBED_SRC = String(
+  import.meta.env.PUBLIC_RV_EMBED_SRC ?? "https://cdn.realtyvis.com/js/embed.js"
+);
+---
+
+<div
+  class={`rv-embed ${framed ? "is-framed" : "is-native"}`}
+  style={`min-height:${minHeight};`}
+  data-rv-root
+  data-rv-id={id}
+>
+  {showSkeleton ? <div class="rv-skel" data-rv-skel aria-hidden="true"></div> : null}
+
+  {mode === "block" ? (
+    <div id={id} data-rv-block={safeVal} data-rv-mount></div>
+  ) : isNumericMls ? (
+    <div id={id} data-rv-mls={safeVal} data-rv-mount></div>
+  ) : (
+    <div id={id} data-rv-listing={safeVal} data-rv-mount></div>
+  )}
+
+  <script is:inline define:vars={{ EMBED_SRC, RV_ID: id }}>
+    (() => {
+      try {
+        const ROOT = document.querySelector(`[data-rv-id="${RV_ID}"]`);
+        if (!ROOT) return;
+
+        if (ROOT.dataset && ROOT.dataset.rvInit === "1") return;
+        ROOT.dataset.rvInit = "1";
+
+        const MOUNT = ROOT.querySelector("[data-rv-mount]");
+        const SKEL = ROOT.querySelector("[data-rv-skel]");
+
+        const SCRIPT_ID = "rv-embed-js";
+
+        function hideSkeleton() {
+          if (!SKEL) return;
+          SKEL.style.display = "none";
+        }
+
+        function loadScriptOnce() {
+          return new Promise((resolve, reject) => {
+            const existing = document.getElementById(SCRIPT_ID);
+
+            if (existing) {
+              if (existing.dataset && existing.dataset.loaded === "1") return resolve(true);
+              existing.addEventListener("load", () => resolve(true), { once: true });
+              existing.addEventListener("error", reject, { once: true });
+              return;
+            }
+
+            const sc = document.createElement("script");
+            sc.id = SCRIPT_ID;
+            sc.src = EMBED_SRC;
+            sc.async = true;
+
+            sc.addEventListener("load", () => {
+              sc.dataset.loaded = "1";
+              resolve(true);
+            }, { once: true });
+
+            sc.addEventListener("error", reject, { once: true });
+            document.body.appendChild(sc);
+          });
+        }
+
+        function tryReinit() {
+          const w = window;
+          try { w?.RealtyVis?.embed?.refresh?.(); } catch {}
+          try { w?.RealtyVis?.embed?.init?.(); } catch {}
+        }
+
+        function observeRender() {
+          if (!MOUNT || typeof MutationObserver === "undefined") return;
+
+          const mo = new MutationObserver(() => {
+            if (MOUNT.childElementCount > 0) {
+              hideSkeleton();
+              mo.disconnect();
+            }
+          });
+
+          mo.observe(MOUNT, { childList: true, subtree: true });
+        }
+
+        function boot() {
+          observeRender();
+
+          loadScriptOnce()
+            .then(() => {
+              tryReinit();
+              setTimeout(() => {
+                if (MOUNT && MOUNT.childElementCount > 0) hideSkeleton();
+                else tryReinit();
+              }, 400);
+            })
+            .catch(() => {});
+        }
+
+        if ("IntersectionObserver" in window) {
+          const io = new IntersectionObserver(
+            (entries) => {
+              if (entries.some((e) => e.isIntersecting)) {
+                io.disconnect();
+                boot();
+              }
+            },
+            { root: null, rootMargin: "900px 0px", threshold: 0.01 }
+          );
+          io.observe(ROOT);
+        } else {
+          const ric = window.requestIdleCallback || ((fn) => setTimeout(fn, 250));
+          ric(() => boot());
+        }
+      } catch {}
+    })();
+  </script>
+</div>
+
+<style>
+  .rv-embed { position: relative; overflow: visible; }
+  .rv-embed.is-native { border: 0; background: transparent; border-radius: 0; box-shadow: none; }
+
+  .rv-embed.is-framed{
+    border-radius: 16px;
+    overflow: hidden;
+    border: 1px solid rgba(226, 232, 240, 0.9);
+    background: #fff;
+  }
+
+  .rv-skel{
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      90deg,
+      rgba(15, 23, 42, 0.04),
+      rgba(15, 23, 42, 0.02),
+      rgba(15, 23, 42, 0.04)
+    );
+    background-size: 200% 100%;
+    animation: rvshine 1.2s ease-in-out infinite;
+    pointer-events: none;
+  }
+
+  @keyframes rvshine { 0%{background-position:200% 0;} 100%{background-position:-200% 0;} }
+  @media (prefers-reduced-motion: reduce){ .rv-skel{ animation:none; } }
+
+  .rv-embed iframe{
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    background: transparent !important;
+    display: block;
+    width: 100%;
+  }
+</style>

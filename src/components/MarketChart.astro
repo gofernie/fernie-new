@@ -1,0 +1,944 @@
+---
+const {
+  chartId = "market-chart",
+  labels = [],
+  datasets = [],
+  title = "",
+  height = 250,
+  defaultRange = "1Y",
+  statsDatasetIndex = 0,
+  statMode = "basic", // basic | inventory | sales
+  currentValue = null,
+  highValue = null,
+  lowValue = null,
+  yoyValue = null, // full-period YoY, stays structural
+  cyclePercent = null, // full-cycle metric, stays structural
+  absorptionRate = null, // fallback only
+  pressureLabel = "",
+  rangeLabel = "",
+  currentLabel = "Current",
+  highLabel = "High",
+  lowLabel = "Low",
+  compareDatasetIndex = null, // for sales absorption: compare sales dataset to inventory dataset
+  compareCurrentValue = null, // fallback only
+} = Astro.props;
+
+const labelsJson = JSON.stringify(labels ?? []);
+const datasetsJson = JSON.stringify(datasets ?? []);
+
+const safeNumber = (v) => (Number.isFinite(Number(v)) ? Number(v) : null);
+
+const currentNum = safeNumber(currentValue);
+const highNum = safeNumber(highValue);
+const lowNum = safeNumber(lowValue);
+const yoyNum = safeNumber(yoyValue);
+const cycleNum = safeNumber(cyclePercent);
+const absorptionNum = safeNumber(absorptionRate);
+const compareCurrentNum = safeNumber(compareCurrentValue);
+
+const fmt = (v) => (Number.isFinite(Number(v)) ? Number(v).toLocaleString() : "—");
+const fmtPct = (v) =>
+  Number.isFinite(Number(v))
+    ? `${Number(v) > 0 ? "↑ " : Number(v) < 0 ? "↓ " : ""}${Math.abs(Number(v)).toFixed(0)}%`
+    : "—";
+
+const cycleWidth = Number.isFinite(cycleNum)
+  ? `${Math.max(0, Math.min(100, cycleNum))}%`
+  : "0%";
+
+const pressureTone =
+  absorptionNum == null
+    ? ""
+    : absorptionNum < 10
+      ? "buyer"
+      : absorptionNum <= 20
+        ? "balanced"
+        : "seller";
+
+const inventoryHeadline =
+  currentNum == null ? "—" : `${fmt(currentNum)} homes on market`;
+
+const salesHeadline =
+  currentNum == null ? "—" : `${fmt(currentNum)} sales/week`;
+
+const inventoryDek =
+  yoyNum == null
+    ? "Supply remains elevated relative to recent lows, with enough choice to keep buyers selective."
+    : yoyNum > 0
+      ? "Supply is running above last year, giving buyers more room to compare and negotiate."
+      : yoyNum < 0
+        ? "Supply is running below last year, which keeps fresh, well-priced listings more competitive."
+        : "Supply is tracking closely to last year, pointing to a steadier inventory backdrop.";
+
+const salesDek =
+  absorptionNum == null
+    ? "Demand is present, but the market remains selective rather than aggressive."
+    : absorptionNum < 10
+      ? "Demand is present, but absorption remains light relative to available supply."
+      : absorptionNum <= 20
+        ? "Demand and supply are closer to balance, with buyers still choosing carefully."
+        : "Demand is absorbing supply more quickly, pointing to firmer seller-side pressure.";
+---
+
+<div
+  class:list={[
+    "chart-card",
+    statMode === "inventory" && "chart-card-inventory",
+    statMode === "sales" && "chart-card-sales",
+  ]}
+  data-chart-card
+  data-stat-mode={statMode}
+  data-stats-dataset-index={statsDatasetIndex}
+  data-compare-dataset-index={compareDatasetIndex ?? ""}
+>
+  {statMode === "inventory" ? (
+    <div class="brief-head">
+      <div class="brief-label">{title || "Inventory"}</div>
+      <h3 class="brief-value" data-brief-value>{inventoryHeadline}</h3>
+      <p class="brief-note" data-brief-note>{inventoryDek}</p>
+    </div>
+  ) : statMode === "sales" ? (
+    <div class="brief-head">
+      <div class="brief-label">{title || "Sales"}</div>
+      <h3 class="brief-value" data-brief-value>{salesHeadline}</h3>
+      <p class="brief-note" data-brief-note>{salesDek}</p>
+    </div>
+  ) : (
+    title && <h3 class="chart-title">{title}</h3>
+  )}
+
+  <div class="chart-top">
+    <div class="chart-controls">
+      <div class="chart-ranges" data-chart-ranges={chartId}>
+        <button type="button" class="chart-range" data-range="1M">1M</button>
+        <button type="button" class="chart-range" data-range="3M">3M</button>
+        <button type="button" class="chart-range" data-range="6M">6M</button>
+        <button type="button" class="chart-range" data-range="1Y">1Y</button>
+        <button type="button" class="chart-range" data-range="3Y">3Y</button>
+        <button type="button" class="chart-range" data-range="MAX">Max</button>
+      </div>
+
+      <div class="chart-view-label" data-chart-view-label={chartId}>
+        {rangeLabel || "1-year view"}
+      </div>
+    </div>
+  </div>
+
+  <div class="chart-wrap" style={`height:${height}px;`}>
+    <canvas
+      id={chartId}
+      data-market-chart
+      data-default-range={defaultRange}
+      data-labels={labelsJson}
+      data-datasets={datasetsJson}
+    ></canvas>
+  </div>
+
+  {statMode === "inventory" ? (
+    <div
+      class="brief-meta"
+      data-chart-insights={chartId}
+      data-yoy-value={yoyNum ?? ""}
+      data-cycle-percent={cycleNum ?? ""}
+    >
+      <p class="brief-meta-row">
+        <strong>In this view:</strong>
+        <span data-insight-range-high-text>High {fmt(highNum)}</span>
+        <span class="meta-sep">·</span>
+        <span data-insight-range-low-text>Low {fmt(lowNum)}</span>
+        <span class="meta-sep">·</span>
+        <span data-insight-range-avg-text>Avg {fmt(currentNum)}</span>
+      </p>
+
+      <p class="brief-meta-row">
+        <strong>Current snapshot:</strong>
+        <span data-insight-current-text>{currentLabel} {fmt(currentNum)}</span>
+        <span class="meta-sep">·</span>
+        <span data-insight-yoy-text>Vs last year {fmtPct(yoyNum)}</span>
+        <span class="meta-sep">·</span>
+        <span data-insight-cycle-high-text>
+          {highNum ? `${Math.round((currentNum / highNum) * 100)}% of cycle high` : "—"}
+        </span>
+      </p>
+
+      <div class="cycle-wrap">
+        <div class="cycle-meta">
+          <span>Low</span>
+          <span>Inventory cycle</span>
+          <span>High</span>
+        </div>
+        <div class="cycle-track">
+          <div class="cycle-fill" style={`width:${cycleWidth};`} data-cycle-fill></div>
+        </div>
+      </div>
+    </div>
+  ) : null}
+
+  {statMode === "sales" ? (
+    <div
+      class="brief-meta"
+      data-chart-insights={chartId}
+      data-yoy-value={yoyNum ?? ""}
+      data-absorption-rate={absorptionNum ?? ""}
+      data-pressure-label={pressureLabel ?? ""}
+      data-compare-current-value={compareCurrentNum ?? ""}
+    >
+      <p class="brief-meta-row">
+        <strong>In this view:</strong>
+        <span data-insight-range-avg-text>Avg {fmt(currentNum)}</span>
+        <span class="meta-sep">·</span>
+        <span data-insight-absorption-text>
+          Absorption {absorptionNum == null ? "—" : `${absorptionNum.toFixed(0)}%`}
+        </span>
+        <span class="meta-sep">·</span>
+        <span data-insight-range-high-text>Range high {fmt(highNum)}</span>
+      </p>
+
+      <p class="brief-meta-row">
+        <strong>Current snapshot:</strong>
+        <span data-insight-current-text>{currentLabel} {fmt(currentNum)}</span>
+        <span class="meta-sep">·</span>
+        <span data-insight-yoy-text>Vs last year {fmtPct(yoyNum)}</span>
+        <span class="meta-sep">·</span>
+        <span data-insight-pressure-text>{pressureLabel || "Balanced conditions."}</span>
+      </p>
+    </div>
+  ) : null}
+
+  {statMode === "basic" ? (
+    <div
+      class="chart-stats"
+      data-chart-stats={chartId}
+      data-stats-dataset-index={statsDatasetIndex}
+    >
+      <span><strong>{currentLabel}:</strong> <span data-stat-current>-</span></span>
+      <span><strong>{highLabel}:</strong> <span data-stat-high>-</span></span>
+      <span><strong>{lowLabel}:</strong> <span data-stat-low>-</span></span>
+    </div>
+  ) : null}
+</div>
+
+<style>
+ .chart-card {
+  border: 1px solid rgba(0,0,0,0.08);
+  border-radius: 18px;
+  padding: 1rem;
+  background: #fff;
+}
+
+.chart-card-inventory {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(47,93,80,0.05),
+      rgba(255,255,255,0) 110px
+    ),
+    #fff;
+}
+
+.chart-card-sales {
+  background:
+    linear-gradient(
+      180deg,
+      rgba(156,107,63,0.05),
+      rgba(255,255,255,0) 110px
+    ),
+    #fff;
+}
+
+  .chart-title {
+    margin: 0 0 0.75rem 0;
+    font-size: 1rem;
+    line-height: 1.2;
+  }
+
+  .brief-head {
+    margin: 0 0 0.9rem;
+    display: grid;
+    gap: 0.28rem;
+  }
+
+  .brief-label {
+    font-size: 0.72rem;
+    line-height: 1.2;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: rgba(0,0,0,0.54);
+    font-weight: 700;
+  }
+
+  .chart-card-inventory .brief-label {
+  color: #2f5d50;
+}
+
+.chart-card-sales .brief-label {
+  color: #9c6b3f;
+}
+
+  .brief-value {
+    margin: 0;
+    font-size: clamp(1.4rem, 3.2vw, 1.9rem);
+    line-height: 1.04;
+    letter-spacing: -0.03em;
+    color: rgba(0,0,0,0.96);
+    font-weight: 800;
+  }
+
+  .brief-note {
+    margin: 0;
+    max-width: 64ch;
+    font-size: 0.96rem;
+    line-height: 1.48;
+    color: rgba(0,0,0,0.68);
+  }
+
+  .chart-top {
+    margin: 0 0 0.8rem;
+  }
+
+  .chart-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    flex-wrap: wrap;
+    padding: 0.55rem 0.65rem;
+    border-top: 1px solid rgba(0,0,0,0.06);
+    border-bottom: 1px solid rgba(0,0,0,0.06);
+    background: rgba(247,244,238,0.42);
+  }
+
+  .chart-ranges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+  }
+
+  .chart-range {
+    appearance: none;
+    border: 1px solid rgba(0,0,0,0.08);
+    background: rgba(255,255,255,0.74);
+    color: inherit;
+    border-radius: 999px;
+    padding: 0.32rem 0.62rem;
+    font: inherit;
+    font-size: 0.74rem;
+    line-height: 1;
+    font-weight: 700;
+    cursor: pointer;
+    transition: background 160ms ease, border-color 160ms ease, color 160ms ease;
+  }
+
+  .chart-range:hover {
+    background: rgba(255,255,255,0.96);
+  }
+
+  .chart-range.is-active {
+    background: rgba(0,0,0,0.88);
+    color: #fff;
+    border-color: rgba(0,0,0,0.88);
+  }
+
+  .chart-view-label {
+    font-size: 0.7rem;
+    line-height: 1.2;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: rgba(0,0,0,0.48);
+    white-space: nowrap;
+    font-weight: 700;
+  }
+
+  .chart-wrap {
+    position: relative;
+    width: 100%;
+    min-height: 220px;
+    margin-top: 0.1rem;
+  }
+
+  .chart-wrap canvas {
+    display: block;
+    width: 100% !important;
+    height: 100% !important;
+    cursor: crosshair;
+  }
+
+  .brief-meta {
+    margin-top: 0.95rem;
+    display: grid;
+    gap: 0.38rem;
+  }
+
+  .brief-meta-row {
+    margin: 0;
+    font-size: 0.92rem;
+    line-height: 1.5;
+    color: rgba(0,0,0,0.72);
+  }
+
+  .brief-meta-row strong {
+    color: rgba(0,0,0,0.92);
+    font-weight: 800;
+  }
+
+  .meta-sep {
+    display: inline-block;
+    margin: 0 0.35rem;
+    color: rgba(0,0,0,0.34);
+  }
+
+  .delta-up,
+  .delta.up {
+    color: #2f6c4f;
+  }
+
+  .delta-down,
+  .delta.down {
+    color: #b6545a;
+  }
+
+  .cycle-wrap {
+    display: grid;
+    gap: 0.35rem;
+    margin-top: 0.35rem;
+  }
+
+  .cycle-meta {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    font-size: 0.72rem;
+    line-height: 1.2;
+    color: rgba(0,0,0,0.5);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    font-weight: 700;
+  }
+
+  .cycle-track {
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(0,0,0,0.08);
+    overflow: hidden;
+  }
+
+  .cycle-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(
+      90deg,
+      rgba(200,92,98,0.9) 0%,
+      rgba(224,161,43,0.92) 50%,
+      rgba(95,162,103,0.92) 100%
+    );
+  }
+
+  .chart-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.7rem 1rem;
+    margin-top: 0.85rem;
+    font-size: 0.86rem;
+    line-height: 1.35;
+    color: rgba(0,0,0,0.72);
+  }
+
+  @media (max-width: 700px) {
+    .chart-card {
+      padding: 0.85rem;
+      border-radius: 14px;
+    }
+
+    .brief-value {
+      font-size: clamp(1.28rem, 7vw, 1.58rem);
+    }
+
+    .brief-note {
+      font-size: 0.9rem;
+      line-height: 1.42;
+    }
+
+    .chart-controls {
+      padding: 0.48rem 0.55rem;
+      gap: 0.55rem;
+    }
+
+    .chart-ranges {
+      gap: 0.35rem;
+    }
+
+    .chart-range {
+      padding: 0.3rem 0.56rem;
+      font-size: 0.72rem;
+    }
+
+    .chart-view-label {
+      font-size: 0.66rem;
+    }
+
+    .brief-meta-row {
+      font-size: 0.86rem;
+      line-height: 1.44;
+    }
+
+    .meta-sep {
+      margin: 0 0.28rem;
+    }
+  }
+</style>
+
+<script>
+  import Chart from "chart.js/auto";
+
+  const RANGE_MAP = {
+    "1M": 4,
+    "3M": 12,
+    "6M": 26,
+    "1Y": 52,
+    "3Y": 156,
+    "MAX": Infinity,
+  };
+
+  const isMobileChart = () => window.matchMedia("(max-width: 700px)").matches;
+
+  const verticalLinePlugin = {
+    id: "verticalLinePlugin",
+    afterDatasetsDraw(chart) {
+      if (isMobileChart()) return;
+
+      const { ctx, tooltip, chartArea } = chart;
+      if (!chartArea) return;
+      if (!tooltip || !tooltip._active || !tooltip._active.length) return;
+
+      const activePoint = tooltip._active[0];
+      const x = activePoint.element.x;
+
+      ctx.save();
+      ctx.beginPath();
+      ctx.moveTo(x, chartArea.top);
+      ctx.lineTo(x, chartArea.bottom);
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = "rgba(0,0,0,0.15)";
+      ctx.stroke();
+      ctx.restore();
+    }
+  };
+
+  function formatValue(value) {
+    if (value == null || !Number.isFinite(Number(value))) return "—";
+    return Number(value).toLocaleString();
+  }
+
+  function formatPercent(value) {
+    if (value == null || !Number.isFinite(Number(value))) return "—";
+    const n = Number(value);
+    if (n > 0) return `↑ ${Math.abs(n).toFixed(0)}%`;
+    if (n < 0) return `↓ ${Math.abs(n).toFixed(0)}%`;
+    return "0%";
+  }
+
+  function getVisibleSlice(arr, count) {
+    if (!Array.isArray(arr)) return [];
+    if (!Number.isFinite(count)) return arr.slice();
+    return arr.slice(-count);
+  }
+
+  function getDatasetValues(datasets, index = 0) {
+    if (!Array.isArray(datasets) || !datasets.length) return [];
+    const target = datasets[index]?.data ?? [];
+    return target.filter((v) => Number.isFinite(Number(v))).map(Number);
+  }
+
+  function getRangeLabel(rangeKey) {
+    switch (rangeKey) {
+      case "1M":
+        return "1-month view";
+      case "3M":
+        return "3-month view";
+      case "6M":
+        return "6-month view";
+      case "1Y":
+        return "1-year view";
+      case "3Y":
+        return "3-year view";
+      case "MAX":
+        return "Full history";
+      default:
+        return "";
+    }
+  }
+
+  function updateViewLabel(chartId, rangeKey) {
+    const label = document.querySelector(`[data-chart-view-label="${chartId}"]`);
+    if (!label) return;
+    label.textContent = getRangeLabel(rangeKey);
+  }
+
+  function setActiveRange(chartId, rangeKey) {
+    const rangeWrap = document.querySelector(`[data-chart-ranges="${chartId}"]`);
+    if (!rangeWrap) return;
+
+    rangeWrap.querySelectorAll(".chart-range").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.range === rangeKey);
+    });
+  }
+
+  function getPressureLabel(absorption) {
+    if (!Number.isFinite(Number(absorption))) return "Balanced conditions.";
+    const a = Number(absorption);
+    if (a < 10) return "Buyer market pressure is light.";
+    if (a <= 20) return "Balanced conditions.";
+    return "Seller pressure is building.";
+  }
+
+  function getInventoryDek(yoyValue) {
+    if (!Number.isFinite(Number(yoyValue))) {
+      return "Supply remains elevated relative to recent lows, with enough choice to keep buyers selective.";
+    }
+    const y = Number(yoyValue);
+    if (y > 0) {
+      return "Supply is running above last year, giving buyers more room to compare and negotiate.";
+    }
+    if (y < 0) {
+      return "Supply is running below last year, which keeps fresh, well-priced listings more competitive.";
+    }
+    return "Supply is tracking closely to last year, pointing to a steadier inventory backdrop.";
+  }
+
+  function getSalesDek(absorption) {
+    if (!Number.isFinite(Number(absorption))) {
+      return "Demand is present, but the market remains selective rather than aggressive.";
+    }
+    const a = Number(absorption);
+    if (a < 10) {
+      return "Demand is present, but absorption remains light relative to available supply.";
+    }
+    if (a <= 20) {
+      return "Demand and supply are closer to balance, with buyers still choosing carefully.";
+    }
+    return "Demand is absorbing supply more quickly, pointing to firmer seller-side pressure.";
+  }
+
+  function setDeltaClassesFromText(el, text) {
+    if (!el) return;
+    el.classList.remove("delta-up", "delta-down");
+    if (typeof text !== "string") return;
+    if (text.includes("↑")) el.classList.add("delta-up");
+    if (text.includes("↓")) el.classList.add("delta-down");
+  }
+
+  function updateBasicStats(card, datasets) {
+    const currentEl = card.querySelector("[data-stat-current]");
+    const highEl = card.querySelector("[data-stat-high]");
+    const lowEl = card.querySelector("[data-stat-low]");
+    if (!currentEl || !highEl || !lowEl) return;
+
+    const datasetIndex = Number(card.dataset.statsDatasetIndex ?? 0);
+    const values = getDatasetValues(datasets, datasetIndex);
+
+    const current = values.length ? values[values.length - 1] : null;
+    const high = values.length ? Math.max(...values) : null;
+    const low = values.length ? Math.min(...values) : null;
+
+    currentEl.textContent = formatValue(current);
+    highEl.textContent = formatValue(high);
+    lowEl.textContent = formatValue(low);
+  }
+
+  function updateInventoryInsights(card, datasets) {
+    const values = getDatasetValues(datasets, Number(card.dataset.statsDatasetIndex ?? 0));
+    const current = values.length ? values[values.length - 1] : null;
+    const high = values.length ? Math.max(...values) : null;
+    const low = values.length ? Math.min(...values) : null;
+    const avg = values.length
+      ? values.reduce((sum, v) => sum + v, 0) / values.length
+      : null;
+
+    const currentText = card.querySelector("[data-insight-current-text]");
+    const highText = card.querySelector("[data-insight-range-high-text]");
+    const lowText = card.querySelector("[data-insight-range-low-text]");
+    const avgText = card.querySelector("[data-insight-range-avg-text]");
+    const cycleHighText = card.querySelector("[data-insight-cycle-high-text]");
+    const yoyText = card.querySelector("[data-insight-yoy-text]");
+    const briefValue = card.querySelector("[data-brief-value]");
+    const briefNote = card.querySelector("[data-brief-note]");
+
+    if (currentText) currentText.textContent = `Current ${formatValue(current)}`;
+    if (highText) highText.textContent = `High ${formatValue(high)}`;
+    if (lowText) lowText.textContent = `Low ${formatValue(low)}`;
+    if (avgText) avgText.textContent = `Avg ${formatValue(avg)}`;
+
+    if (cycleHighText) {
+      const fullCyclePercent = Number(
+        card.querySelector("[data-chart-insights]")?.dataset.cyclePercent ?? ""
+      );
+
+      cycleHighText.textContent = Number.isFinite(fullCyclePercent)
+        ? `${Math.round(fullCyclePercent)}% of cycle high`
+        : "—";
+    }
+
+    if (yoyText) {
+      const yoyValue = Number(card.querySelector("[data-chart-insights]")?.dataset.yoyValue ?? "");
+      const text = `Vs last year ${formatPercent(yoyValue)}`;
+      yoyText.textContent = text;
+      setDeltaClassesFromText(yoyText, text);
+    }
+
+    if (briefValue) {
+      briefValue.textContent = current == null ? "—" : `${formatValue(current)} homes on market`;
+    }
+
+    if (briefNote) {
+      const yoyValue = Number(card.querySelector("[data-chart-insights]")?.dataset.yoyValue ?? "");
+      briefNote.textContent = getInventoryDek(yoyValue);
+    }
+  }
+
+  function updateSalesInsights(card, datasets) {
+    const primaryIndex = Number(card.dataset.statsDatasetIndex ?? 0);
+    const compareIndexRaw = card.dataset.compareDatasetIndex;
+    const compareIndex = compareIndexRaw === "" ? null : Number(compareIndexRaw);
+
+    const primaryValues = getDatasetValues(datasets, primaryIndex);
+    const compareValues =
+      compareIndex == null ? [] : getDatasetValues(datasets, compareIndex);
+
+    const current = primaryValues.length ? primaryValues[primaryValues.length - 1] : null;
+    const high = primaryValues.length ? Math.max(...primaryValues) : null;
+    const avgPrimary = primaryValues.length
+      ? primaryValues.reduce((sum, v) => sum + v, 0) / primaryValues.length
+      : null;
+    const avgCompare = compareValues.length
+      ? compareValues.reduce((sum, v) => sum + v, 0) / compareValues.length
+      : null;
+
+    const currentText = card.querySelector("[data-insight-current-text]");
+    const highText = card.querySelector("[data-insight-range-high-text]");
+    const avgText = card.querySelector("[data-insight-range-avg-text]");
+    const yoyText = card.querySelector("[data-insight-yoy-text]");
+    const absorptionText = card.querySelector("[data-insight-absorption-text]");
+    const pressureText = card.querySelector("[data-insight-pressure-text]");
+    const briefValue = card.querySelector("[data-brief-value]");
+    const briefNote = card.querySelector("[data-brief-note]");
+
+    let absorption = null;
+    if (avgPrimary != null && avgCompare != null && Number(avgCompare) !== 0) {
+      absorption = (Number(avgPrimary) / Number(avgCompare)) * 100;
+    } else {
+      const fallback = Number(
+        card.querySelector("[data-chart-insights]")?.dataset.absorptionRate ?? ""
+      );
+      absorption = Number.isFinite(fallback) ? fallback : null;
+    }
+
+    if (currentText) currentText.textContent = `8-week avg ${formatValue(current)}`;
+    if (highText) highText.textContent = `Range high ${formatValue(high)}`;
+    if (avgText) avgText.textContent = `Avg ${formatValue(avgPrimary)}`;
+
+    if (absorptionText) {
+      absorptionText.textContent =
+        absorption == null ? "Absorption —" : `Absorption ${absorption.toFixed(1)}%`;
+    }
+
+    if (pressureText) {
+      pressureText.textContent = getPressureLabel(absorption);
+    }
+
+    if (yoyText) {
+      const yoyValue = Number(
+        card.querySelector("[data-chart-insights]")?.dataset.yoyValue ?? ""
+      );
+      const text = `Vs last year ${formatPercent(yoyValue)}`;
+      yoyText.textContent = text;
+      setDeltaClassesFromText(yoyText, text);
+    }
+
+    if (briefValue) {
+      briefValue.textContent =
+        current == null ? "—" : `${formatValue(current)} sales/week`;
+    }
+
+    if (briefNote) {
+      briefNote.textContent = getSalesDek(absorption);
+    }
+  }
+
+  function updateCardMetrics(card, datasets) {
+    const mode = card.dataset.statMode || "basic";
+    if (mode === "inventory") {
+      updateInventoryInsights(card, datasets);
+      return;
+    }
+    if (mode === "sales") {
+      updateSalesInsights(card, datasets);
+      return;
+    }
+    updateBasicStats(card, datasets);
+  }
+
+  function initMarketCharts() {
+    const canvases = document.querySelectorAll("canvas[data-market-chart]");
+
+    canvases.forEach((el) => {
+      if (el.dataset.chartReady === "true") return;
+
+      let labels = [];
+      let datasets = [];
+
+      try {
+        labels = JSON.parse(el.dataset.labels || "[]");
+        datasets = JSON.parse(el.dataset.datasets || "[]");
+      } catch (err) {
+        console.error("Chart data parse error:", err);
+        return;
+      }
+
+      const ctx = el.getContext("2d");
+      if (!ctx) {
+        console.error("Could not get 2D context for chart:", el.id);
+        return;
+      }
+
+      const fullLabels = Array.isArray(labels) ? labels.slice() : [];
+      const fullDatasets = Array.isArray(datasets)
+        ? datasets.map((ds) => ({
+            ...ds,
+            data: Array.isArray(ds.data) ? ds.data.slice() : [],
+          }))
+        : [];
+
+      const buildChartDatasets = (sourceDatasets, count) =>
+        sourceDatasets.map((ds) => {
+          const borderWidth = ds.borderWidth ?? 3;
+          const pointRadius = ds.pointRadius ?? 0;
+          const pointHoverRadius = ds.pointHoverRadius ?? 5;
+
+          return {
+            ...ds,
+            hidden: borderWidth === 0 && pointRadius === 0 && pointHoverRadius === 0,
+            tension: ds.tension ?? 0.3,
+            borderWidth,
+            pointRadius,
+            pointHoverRadius,
+            fill: ds.fill ?? false,
+            spanGaps: true,
+            data: getVisibleSlice(ds.data ?? [], count),
+          };
+        });
+
+      const chart = new Chart(ctx, {
+        type: "line",
+        data: {
+          labels: fullLabels,
+          datasets: buildChartDatasets(fullDatasets, Infinity),
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          animation: false,
+          interaction: {
+            mode: "index",
+            intersect: false,
+          },
+          plugins: {
+            legend: {
+              display: false,
+            },
+            tooltip: {
+              enabled: !isMobileChart(),
+              backgroundColor: "rgba(20,20,20,0.92)",
+              padding: 12,
+              cornerRadius: 10,
+              displayColors: true,
+              titleFont: {
+                size: 13,
+                weight: "bold",
+              },
+              bodyFont: {
+                size: 13,
+              },
+              callbacks: {
+                title(items) {
+                  const raw = items?.[0]?.label;
+                  if (!raw) return "";
+                  const d = new Date(raw);
+                  if (Number.isNaN(d.getTime())) return raw;
+                  return d.toLocaleDateString("en-CA", {
+                    month: "short",
+                    year: "numeric",
+                  });
+                },
+                label(context) {
+                  const label = context.dataset.label || "";
+                  const value = context.raw;
+                  if (value == null) return `${label}: —`;
+                  return `${label}: ${Number(value).toLocaleString()}`;
+                }
+              }
+            }
+          },
+          scales: {
+            x: {
+              grid: {
+                display: false,
+              },
+              ticks: {
+                maxRotation: 0,
+                autoSkip: true,
+                maxTicksLimit: 6,
+              }
+            },
+            y: {
+              beginAtZero: false,
+              grid: {
+                color: "rgba(0,0,0,0.04)",
+              },
+              ticks: {
+                callback(value) {
+                  return Number(value).toLocaleString();
+                }
+              }
+            }
+          }
+        },
+        plugins: [verticalLinePlugin],
+      });
+
+      const card = el.closest("[data-chart-card]");
+
+      const applyRange = (rangeKey) => {
+        const count = RANGE_MAP[rangeKey] ?? Infinity;
+
+        chart.data.labels = getVisibleSlice(fullLabels, count);
+        chart.data.datasets = buildChartDatasets(fullDatasets, count);
+
+        chart.update();
+        setActiveRange(el.id, rangeKey);
+        updateViewLabel(el.id, rangeKey);
+
+        if (card) updateCardMetrics(card, chart.data.datasets);
+      };
+
+      const rangeWrap = document.querySelector(`[data-chart-ranges="${el.id}"]`);
+      if (rangeWrap) {
+        rangeWrap.querySelectorAll(".chart-range").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            applyRange(btn.dataset.range || "MAX");
+          });
+        });
+      }
+
+      const defaultRange = (el.dataset.defaultRange || "1Y").toUpperCase();
+      applyRange(RANGE_MAP[defaultRange] ? defaultRange : "MAX");
+
+      el.dataset.chartReady = "true";
+    });
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initMarketCharts);
+  } else {
+    initMarketCharts();
+  }
+</script>

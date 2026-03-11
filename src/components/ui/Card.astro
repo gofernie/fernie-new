@@ -1,0 +1,18 @@
+---
+// File: src/components/ui/Card.astro
+// Card should NOT force bg-white anywhere.
+// It should be a structural wrapper only.
+
+const { as = "div", class: className = "", ...rest } = Astro.props;
+const Tag = as;
+---
+
+<Tag
+  {...rest}
+  class:list={[
+    "rounded-2xl border border-slate-200 p-6",
+    className,
+  ]}
+>
+  <slot />
+</Tag>

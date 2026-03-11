@@ -1,0 +1,484 @@
+---
+// File: src/pages/[city]/[neighbourhood]/[type].astro
+export const prerender = true;
+
+import Layout from "../../../layouts/Layout.astro";
+import PageHeader from "../../../components/ui/PageHeader.astro";
+import Card from "../../../components/ui/Card.astro";
+import CrumbsBar from "../../../components/ui/CrumbsBar.astro";
+import RVEmbed from "../../../components/RVEmbed.astro";
+
+import { buildMetaDescription, leadFrom } from "../../../lib/seo";
+
+/* ---------------- accents ---------------- */
+const ACCENTS = {
+  kootenays: { a: "#10b981", a200: "#a7f3d0", a50: "#ecfdf5", a800: "#065f46" },
+  okanagan: { a: "#f59e0b", a200: "#fde68a", a50: "#fffbeb", a800: "#92400e" },
+  "lower-mainland": { a: "#0ea5e9", a200: "#bae6fd", a50: "#f0f9ff", a800: "#075985" },
+  "vancouver-island": { a: "#14b8a6", a200: "#99f6e4", a50: "#f0fdfa", a800: "#115e59" },
+  "northern-bc": { a: "#6366f1", a200: "#c7d2fe", a50: "#eef2ff", a800: "#3730a3" },
+  "thompson-nicola": { a: "#8b5cf6", a200: "#ddd6fe", a50: "#f5f3ff", a800: "#5b21b6" },
+  cariboo: { a: "#f43f5e", a200: "#fecdd3", a50: "#fff1f2", a800: "#9f1239" },
+} as const;
+
+const FALLBACK_ACCENT = ACCENTS["lower-mainland"];
+
+/* ---------------- helpers ---------------- */
+const s = (v: any) => String(v ?? "").trim();
+const norm = (v: any) => s(v).toLowerCase();
+const titleize = (v: any) =>
+  s(v)
+    .replace(/_/g, " ")
+    .replace(/-/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+
+const BLOCK_RE = /^[A-Z0-9]{8}-[A-Z0-9]{8}$/i;
+
+const stripScripts = (html: string = "") =>
+  html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
+
+function extractBlockId(raw: string) {
+  const v = s(raw);
+  if (!v) return "";
+  if (BLOCK_RE.test(v)) return v;
+
+  const clean = stripScripts(v);
+  const m = clean.match(/data-rv-block=["']?([A-Z0-9]{8}-[A-Z0-9]{8})["']?/i);
+  return (m?.[1] || "").trim();
+}
+
+/* ---------------- types ---------------- */
+type CityRow = {
+  city_slug?: string;
+  city_name?: string;
+  region_slug?: string;
+  region_name?: string;
+  hero?: string;
+  status?: string;
+};
+
+type NeighbourhoodRow = {
+  neighbourhood_slug?: string;
+  neighbourhood_name?: string;
+  city_slug?: string;
+
+  hero?: string;
+
+  card_image?: string;
+  card_subtitle?: string;
+  neighbourhood_intro?: string;
+  intro?: string;
+
+  rv_homes?: string;
+  rv_condos_townhomes?: string;
+  rv_land?: string;
+
+  status?: string;
+};
+
+/* ---------------- static paths ---------------- */
+export async function getStaticPaths() {
+  const s2 = (v: any) => String(v ?? "").trim();
+  const norm2 = (v: any) => s2(v).toLowerCase();
+
+  const toArray2 = (raw: any) =>
+    Array.isArray(raw)
+      ? raw
+      : Array.isArray(raw?.data)
+      ? raw.data
+      : Array.isArray(raw?.rows)
+      ? raw.rows
+      : [];
+
+  const isPublished2 = (v: any) => {
+    const t = String(v ?? "").trim().toLowerCase();
+    return t === "published" || t === "publish" || t === "live" || t === "public";
+  };
+
+  const fetchJson2 = async (url: string, ms = 25000) => {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), ms);
+    try {
+      const res = await fetch(url, {
+        signal: ctrl.signal,
+        headers: { accept: "application/json,text/plain,*/*" },
+      });
+      if (!res.ok) throw new Error(`[hood/type] fetch failed ${res.status}`);
+      return await res.json();
+    } finally {
+      clearTimeout(t);
+    }
+  };
+
+  const CITIES_URL = String(import.meta.env.PUBLIC_CITIES_JSON ?? "").trim();
+  const HOODS_URL = String(import.meta.env.PUBLIC_NEIGHBOURHOODS_JSON ?? "").trim();
+
+  if (!CITIES_URL) throw new Error("[hood/type] PUBLIC_CITIES_JSON missing/blank");
+  if (!HOODS_URL) throw new Error("[hood/type] PUBLIC_NEIGHBOURHOODS_JSON missing/blank");
+
+  const rawCities = await fetchJson2(CITIES_URL, 25000);
+  const cities = toArray2(rawCities).filter((r: any) => isPublished2(r?.status)) as CityRow[];
+
+  const cityBySlug = new Map<string, CityRow>();
+  for (const c of cities) {
+    const key = norm2(c?.city_slug);
+    if (key) cityBySlug.set(key, c);
+  }
+
+  const rawHoods = await fetchJson2(HOODS_URL, 25000);
+  const hoods = toArray2(rawHoods).filter((r: any) => isPublished2(r?.status)) as NeighbourhoodRow[];
+
+  const TYPES = ["homes", "condos-townhomes", "land"] as const;
+
+  return hoods.flatMap((h) => {
+    const citySlug = norm2(h?.city_slug);
+    const hoodSlug = norm2(h?.neighbourhood_slug);
+    if (!citySlug || !hoodSlug) return [];
+
+    return TYPES.map((type) => ({
+      params: { city: citySlug, neighbourhood: hoodSlug, type },
+      props: {
+        city: cityBySlug.get(citySlug) ?? { city_slug: citySlug },
+        hood: h,
+      },
+    }));
+  });
+}
+
+/* ---------------- page data ---------------- */
+const { city, neighbourhood, type } = Astro.params as {
+  city: string;
+  neighbourhood: string;
+  type: string;
+};
+
+const { city: cityRow, hood } = Astro.props as { city?: CityRow; hood?: NeighbourhoodRow };
+
+const cityPretty = s(cityRow?.city_name) || titleize(cityRow?.city_slug || city);
+const hoodPretty = s(hood?.neighbourhood_name) || titleize(hood?.neighbourhood_slug || neighbourhood);
+
+const regionSlug = s(cityRow?.region_slug);
+const regionPretty = s(cityRow?.region_name) || (regionSlug ? titleize(regionSlug) : "BC");
+
+const accent = (ACCENTS as any)[norm(regionSlug)] ?? FALLBACK_ACCENT;
+const accentStyle = `
+  --accent:${accent.a};
+  --accent-200:${accent.a200};
+  --accent-50:${accent.a50};
+  --accent-800:${accent.a800};
+`;
+
+const TYPE_META: Record<string, { label: string; blurb: string; rvKey: keyof NeighbourhoodRow }> = {
+  homes: { label: "Homes", blurb: "Family homes, detached options, and new builds", rvKey: "rv_homes" },
+  "condos-townhomes": {
+    label: "Condos and Townhomes",
+    blurb: "Lock and leave options and entry points",
+    rvKey: "rv_condos_townhomes",
+  },
+  land: { label: "Land", blurb: "Lots, small acreages, and rural parcels", rvKey: "rv_land" },
+};
+
+const typeInfo = TYPE_META[type] ?? {
+  label: titleize(type),
+  blurb: "Browse listings",
+  rvKey: "rv_homes" as keyof NeighbourhoodRow,
+};
+
+const typePretty = typeInfo.label;
+const currentType = norm(type);
+
+const rawBlock = s((hood as any)?.[typeInfo.rvKey]);
+const rvBlockId = extractBlockId(rawBlock);
+const hasValidBlock = BLOCK_RE.test(rvBlockId);
+
+/* crumbs */
+const crumbs = [
+  { label: "Home", href: "/" },
+  { label: "Regions", href: "/regions" },
+  ...(regionSlug ? [{ label: regionPretty, href: "/regions/" + regionSlug }] : []),
+  { label: cityPretty, href: "/" + city },
+  { label: hoodPretty, href: `/${city}/${neighbourhood}` },
+  { label: typePretty, href: `/${city}/${neighbourhood}/${type}` },
+];
+
+/* SEO */
+const metaDesc = buildMetaDescription({
+  kind: "city",
+  intro:
+    s((hood as any)?.neighbourhood_intro) ||
+    s(hood?.intro) ||
+    `Browse ${typePretty.toLowerCase()} in ${hoodPretty}, ${cityPretty}.`,
+  subtitle: `${typePretty} in ${hoodPretty}`,
+  cityPretty: `${hoodPretty} ${typePretty}`,
+  regionPretty,
+  regionSlug,
+  max: 155,
+});
+
+const headerLead = leadFrom({
+  subtitle: `${typePretty} in ${hoodPretty}`,
+  intro:
+    s((hood as any)?.neighbourhood_intro) ||
+    s(hood?.intro) ||
+    (hasValidBlock
+      ? `Browse current ${typePretty.toLowerCase()} listings in ${hoodPretty}.`
+      : `Listings coming soon for this category.`),
+  fallback: `Browse ${typePretty.toLowerCase()} listings in ${hoodPretty}.`,
+  max: 80,
+});
+
+/* listing tiles */
+const listingTiles = [
+  {
+    key: "homes",
+    icon: "🏠",
+    label: "Homes",
+    href: `/${city}/${neighbourhood}/homes`,
+    desc: TYPE_META.homes.blurb,
+    tag: "View listings",
+  },
+  {
+    key: "condos-townhomes",
+    icon: "🏢",
+    label: "Condos and Townhomes",
+    href: `/${city}/${neighbourhood}/condos-townhomes`,
+    desc: TYPE_META["condos-townhomes"].blurb,
+    tag: "View listings",
+  },
+  {
+    key: "land",
+    icon: "🌲",
+    label: "Land",
+    href: `/${city}/${neighbourhood}/land`,
+    desc: TYPE_META.land.blurb,
+    tag: "View listings",
+  },
+];
+---
+
+<style is:global>
+  .accent-dot { background: var(--accent); }
+  .accent-hover:hover { border-color: var(--accent-200); }
+  :target { scroll-margin-top: 140px; }
+
+  .action-row{
+    position: relative;
+    overflow: hidden;
+    border-radius: 16px;
+    padding: 18px 18px;
+    background: transparent;
+    border: 1px solid rgba(148,163,184,.18);
+    box-shadow: none;
+    transition: transform 160ms ease, border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
+  }
+
+  .action-row::before{
+    content:"";
+    position:absolute;
+    left:0; top:0; bottom:0;
+    width:0;
+    background: var(--accent);
+    opacity:0;
+    transition: width 180ms ease, opacity 180ms ease;
+    pointer-events:none;
+    border-top-left-radius:16px;
+    border-bottom-left-radius:16px;
+  }
+
+  .action-row:hover,
+  .action-row:focus-visible{
+    transform: translateY(-1px);
+    border-color: var(--accent-200);
+    background: rgba(255,255,255,.72);
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+  }
+
+  .action-row:hover::before,
+  .action-row:focus-visible::before{
+    width:6px;
+    opacity:1;
+  }
+
+  .action-row.is-active{
+    transform: translateY(-1px);
+    border-color: var(--accent-200) !important;
+    background: rgba(255,255,255,.72) !important;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08) !important;
+  }
+
+  .action-row.is-active::before{
+    width:6px !important;
+    opacity:1 !important;
+  }
+
+  .action-ico{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 10px;
+    background: rgba(2,6,23,.04);
+    border: 1px solid rgba(148,163,184,.22);
+    font-size: 14px;
+    line-height: 1;
+    flex: 0 0 auto;
+  }
+
+  .action-title{
+    transition: color 160ms ease, transform 160ms ease;
+  }
+
+  .action-row:hover .action-title,
+  .action-row:focus-visible .action-title,
+  .action-row.is-active .action-title{
+    color: var(--accent-800);
+    transform: translateX(1px);
+  }
+
+  .action-arrow{
+    transition: transform 160ms ease, color 160ms ease;
+  }
+
+  .action-row:hover .action-arrow,
+  .action-row:focus-visible .action-arrow,
+  .action-row.is-active .action-arrow{
+    transform: translateX(2px);
+    color: var(--accent-800);
+  }
+
+  .overview-card{
+    position: relative;
+    background: #faf7f0 !important;
+    border-color: rgba(148, 163, 184, .35) !important;
+    box-shadow: 0 10px 26px rgba(15,23,42,.06) !important;
+  }
+
+  .overview-card::before{
+    content:"";
+    position:absolute;
+    left: 18px;
+    top: 18px;
+    width: 36px;
+    height: 3px;
+    background: var(--accent);
+    opacity: .55;
+    border-radius: 999px;
+  }
+
+  .rv-fallback{
+    margin-top: 16px;
+    padding: 14px 16px;
+    background: #fffaf0;
+    border: 1px solid rgba(148,163,184,.22);
+    border-radius: 14px;
+    color: #475569;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .action-row,
+    .action-row::before,
+    .action-title,
+    .action-arrow{
+      transition: none !important;
+    }
+    .action-row:hover,
+    .action-row.is-active{ transform:none; }
+    .action-row:hover .action-title,
+    .action-row.is-active .action-title{ transform:none; }
+    .action-row:hover .action-arrow,
+    .action-row.is-active .action-arrow{ transform:none; }
+  }
+</style>
+
+<Layout title={`${typePretty} in ${hoodPretty} - ${cityPretty}`} description={metaDesc}>
+  <div style={accentStyle} class="w-full pt-6 pb-10">
+    <CrumbsBar crumbs={crumbs} />
+
+    <PageHeader title={`${typePretty} in ${hoodPretty}`} lead={headerLead} />
+
+    <div class="space-y-6">
+      <div id="overview" class="mt-8 md:mt-10">
+        <Card class="overview-card">
+          <h2 class="text-base font-semibold text-slate-900">{typePretty} listings</h2>
+          <p class="mt-2 text-sm text-slate-600">
+            {hasValidBlock
+              ? `Browse current ${typePretty.toLowerCase()} listings in ${hoodPretty}.`
+              : `No valid RV block is set for ${typePretty.toLowerCase()} listings in this neighbourhood yet.`}
+          </p>
+
+          <div class="mt-3 flex flex-wrap gap-2">
+            <a
+              href={`/${city}/${neighbourhood}`}
+              class="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600 hover:text-slate-900 hover:border-[var(--accent-200)]"
+            >
+              <span class="accent-dot h-1.5 w-1.5 rounded-full"></span>
+              Back to {hoodPretty}
+            </a>
+
+            <a
+              href={`/${city}/neighbourhoods`}
+              class="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-xs text-slate-600 hover:text-slate-900 hover:border-[var(--accent-200)]"
+            >
+              <span class="accent-dot h-1.5 w-1.5 rounded-full"></span>
+              All neighbourhoods
+            </a>
+          </div>
+        </Card>
+      </div>
+
+      <section id="browse">
+        <h2 class="text-base font-semibold text-slate-900">Browse listing types in {hoodPretty}</h2>
+
+        <div class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {listingTiles.map((t) => {
+            const isActive = norm(t.key) === currentType;
+
+            return (
+              <a
+                href={t.href}
+                aria-current={isActive ? "page" : undefined}
+                class={`action-row group block focus:outline-none ${isActive ? "is-active" : ""}`}
+              >
+                <div class="flex items-start justify-between gap-4">
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-3">
+                      <span class="action-ico" aria-hidden="true">{t.icon}</span>
+                      <div class="action-title text-base font-semibold text-slate-900">
+                        {t.label}
+                      </div>
+                    </div>
+
+                    {t.desc ? <p class="mt-2 text-sm text-slate-600">{t.desc}</p> : null}
+
+                    <div class="mt-4 text-xs text-slate-600 underline-offset-4 group-hover:underline">
+                      {t.tag}
+                    </div>
+                  </div>
+
+                  <span class="action-arrow text-xs font-medium text-slate-500">→</span>
+                </div>
+              </a>
+            );
+          })}
+        </div>
+      </section>
+
+      {hasValidBlock ? (
+        <section id="listings">
+          <RVEmbed block={rvBlockId} minHeight="1100px" showSkeleton={false} />
+        </section>
+      ) : (
+        <section id="listings">
+          <Card>
+            <div class="rv-fallback">
+              Listings are not available for this section yet.
+            </div>
+          </Card>
+        </section>
+      )}
+    </div>
+  </div>
+</Layout>

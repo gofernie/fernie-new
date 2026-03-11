@@ -1,0 +1,608 @@
+---
+// File: src/pages/regions/[region].astro
+export const prerender = true;
+
+import Layout from "../../layouts/Layout.astro";
+import PageHeader from "../../components/ui/PageHeader.astro";
+import Card from "../../components/ui/Card.astro";
+import HeroImage from "../../components/ui/HeroImage.astro";
+import CrumbsBar from "../../components/ui/CrumbsBar.astro";
+
+import { buildMetaDescription, leadFrom } from "../../lib/seo";
+
+/* ---------------- accents ---------------- */
+const ACCENTS = {
+  kootenays: { a: "#10b981", a200: "#a7f3d0", a50: "#ecfdf5", a800: "#065f46" },
+  okanagan: { a: "#f59e0b", a200: "#fde68a", a50: "#fffbeb", a800: "#92400e" },
+  "lower-mainland": { a: "#0ea5e9", a200: "#bae6fd", a50: "#f0f9ff", a800: "#075985" },
+  "vancouver-island": { a: "#14b8a6", a200: "#99f6e4", a50: "#f0fdfa", a800: "#115e59" },
+  "northern-bc": { a: "#6366f1", a200: "#c7d2fe", a50: "#eef2ff", a800: "#3730a3" },
+  "thompson-nicola": { a: "#8b5cf6", a200: "#ddd6fe", a50: "#f5f3ff", a800: "#5b21b6" },
+  cariboo: { a: "#f43f5e", a200: "#fecdd3", a50: "#fff1f2", a800: "#9f1239" },
+};
+const FALLBACK_ACCENT = ACCENTS["lower-mainland"];
+
+/* ---------------- helpers ---------------- */
+const s = (v: any) => String(v ?? "").trim();
+const norm = (v: any) => s(v).toLowerCase();
+
+/** slugify for URL safety + consistency */
+const slugify = (v: any) =>
+  String(v ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/&/g, "and")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+/** Normalize sheet-provided hero values so nested routes don't break */
+function normalizeImgSrc(v: any) {
+  const src = s(v);
+  if (!src) return "";
+  if (src.startsWith("http://") || src.startsWith("https://")) return src;
+  if (src.startsWith("/")) return src;
+  return `/${src}`;
+}
+
+/**
+ * Convert possibly-relative URLs to absolute URLs for build-time fetch.
+ * Supports Astro SITE, Netlify build URLs, and local dev.
+ */
+function toAbsUrl(u: string) {
+  const raw = String(u ?? "").trim();
+  if (!raw) return "";
+
+  // already absolute
+  if (/^https?:\/\//i.test(raw)) return raw;
+
+  // protocol-relative
+  if (raw.startsWith("//")) return `https:${raw}`;
+
+  // otherwise relative - resolve against a build-time base
+  const base =
+    String(import.meta.env.SITE ?? "").trim() ||
+    String(process.env.URL ?? "").trim() ||
+    String(process.env.DEPLOY_PRIME_URL ?? "").trim() ||
+    "http://localhost:4321";
+
+  return new URL(raw, base).toString();
+}
+
+async function getJson(u: string) {
+  const res = await fetch(u, { headers: { accept: "application/json,text/plain,*/*" } });
+  if (!res.ok) throw new Error(`Fetch failed: ${res.status} ${res.statusText} - ${u}`);
+  return await res.json();
+}
+function toArray(raw: any) {
+  if (Array.isArray(raw)) return raw;
+  if (Array.isArray(raw?.data)) return raw.data;
+  if (Array.isArray(raw?.rows)) return raw.rows;
+  return [];
+}
+
+/* ---------------- tolerant status check ---------------- */
+function statusOk(r: any): boolean {
+  const raw = r?.status ?? r?.Status ?? r?.published ?? r?.Published ?? "";
+  const st = slugify(raw);
+  if (st === "published" || st === "publish" || st === "done" || st === "live") return true;
+  if (!st) return true; // default to showing if blank
+  return false;
+}
+
+/* =========================================================================
+   getStaticPaths - fetch regions ONCE + cities ONCE, pass everything in props
+   ========================================================================= */
+export async function getStaticPaths() {
+  const REGIONS_URL_RAW = import.meta.env.PUBLIC_REGIONS_JSON as string | undefined;
+  const CITIES_URL_RAW = import.meta.env.PUBLIC_CITIES_JSON as string | undefined;
+
+  console.log("[regions/[region]] ENV PUBLIC_REGIONS_JSON =", REGIONS_URL_RAW);
+  console.log("[regions/[region]] ENV PUBLIC_CITIES_JSON  =", CITIES_URL_RAW);
+
+  if (!REGIONS_URL_RAW) {
+    throw new Error("[regions/[region]] PUBLIC_REGIONS_JSON is missing (your .env is not being read)");
+  }
+
+  // Use a reliable base in dev
+  const base =
+    String(import.meta.env.SITE ?? "").trim() ||
+    String(process.env.URL ?? "").trim() ||
+    String(process.env.DEPLOY_PRIME_URL ?? "").trim() ||
+    "http://localhost:4321";
+
+  const toAbs = (u: string) => {
+    const raw = String(u ?? "").trim();
+    if (!raw) return "";
+    if (/^https?:\/\//i.test(raw)) return raw;
+    if (raw.startsWith("//")) return `https:${raw}`;
+    return new URL(raw, base).toString();
+  };
+
+  const REGIONS_URL = toAbs(REGIONS_URL_RAW);
+  const CITIES_URL = CITIES_URL_RAW ? toAbs(CITIES_URL_RAW) : "";
+
+  console.log("[regions/[region]] base =", base);
+  console.log("[regions/[region]] REGIONS_URL =", REGIONS_URL);
+  console.log("[regions/[region]] CITIES_URL  =", CITIES_URL);
+
+  const s2 = (v: any) => String(v ?? "").trim();
+  const slugify2 = (v: any) =>
+    String(v ?? "")
+      .trim()
+      .toLowerCase()
+      .replace(/&/g, "and")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+
+  function statusOk2(r: any): boolean {
+    const raw = r?.status ?? r?.Status ?? r?.published ?? r?.Published ?? "";
+    const st = slugify2(raw);
+    if (st === "published" || st === "publish" || st === "done" || st === "live") return true;
+    if (!st) return true;
+    return false;
+  }
+
+  async function fetchJson(u: string) {
+    const res = await fetch(u, { headers: { accept: "application/json,text/plain,*/*" } });
+    const ct = res.headers.get("content-type") || "";
+    console.log("[regions/[region]] fetch", res.status, ct, u);
+
+    const text = await res.text();
+
+    // This catches Google Apps Script returning HTML or login screens
+    if (!res.ok) {
+      console.log("[regions/[region]] body (first 200):", text.slice(0, 200));
+      throw new Error(`[regions/[region]] fetch failed ${res.status} for ${u}`);
+    }
+
+    // If it's HTML, this will be obvious in the first char
+    const firstChar = text.trim().slice(0, 1);
+    if (firstChar === "<") {
+      console.log("[regions/[region]] body looks like HTML (first 200):", text.trim().slice(0, 200));
+      throw new Error("[regions/[region]] URL returned HTML, not JSON (Apps Script not public or wrong output)");
+    }
+
+    try {
+      return JSON.parse(text);
+    } catch (e) {
+      console.log("[regions/[region]] body (first 200):", text.slice(0, 200));
+      throw new Error("[regions/[region]] Response is not valid JSON");
+    }
+  }
+
+  const toArray2 = (raw: any) => {
+    if (Array.isArray(raw)) return raw;
+    if (Array.isArray(raw?.data)) return raw.data;
+    if (Array.isArray(raw?.rows)) return raw.rows;
+    return [];
+  };
+
+  // Fetch regions (must work)
+  const regionsRaw = await fetchJson(REGIONS_URL);
+  const regionRows = toArray2(regionsRaw);
+
+  console.log("[regions/[region]] regions rows =", regionRows.length);
+  if (!regionRows.length) {
+    console.log(
+      "[regions/[region]] regionsRaw keys:",
+      regionsRaw && typeof regionsRaw === "object" ? Object.keys(regionsRaw) : typeof regionsRaw
+    );
+    throw new Error("[regions/[region]] Regions JSON parsed but contained zero rows");
+  }
+
+  // Fetch cities (optional)
+  let cityRows: any[] = [];
+  if (CITIES_URL) {
+    try {
+      const citiesRaw = await fetchJson(CITIES_URL);
+      cityRows = toArray2(citiesRaw);
+      console.log("[regions/[region]] cities rows =", cityRows.length);
+    } catch (e) {
+      console.warn("[regions/[region]] cities fetch failed (continuing):", e);
+      cityRows = [];
+    }
+  }
+
+  // index cities (NOW includes hero)
+  const citiesByRegion = new Map<
+    string,
+    { slug: string; name: string; subtitle: string; hero?: string }[]
+  >();
+
+  for (const r of cityRows) {
+    if (!statusOk2(r)) continue;
+
+    const rslug = slugify2(r?.region_slug ?? r?.RegionSlug ?? r?.region ?? "");
+    const cslug = slugify2(r?.city_slug ?? r?.CitySlug ?? r?.slug ?? r?.Slug ?? "");
+    const cname = s2(r?.city_name ?? r?.CityName);
+    const csub = s2(r?.subtitle);
+
+    // try a few common hero keys
+    const chero = s2(r?.hero ?? r?.Hero ?? r?.hero_img ?? r?.HeroImg ?? r?.image ?? r?.Image ?? "");
+
+    if (!rslug || !cslug || !cname) continue;
+    if (!citiesByRegion.has(rslug)) citiesByRegion.set(rslug, []);
+    citiesByRegion.get(rslug)!.push({ slug: cslug, name: cname, subtitle: csub, hero: chero });
+  }
+
+  const paths = regionRows
+    .filter((r: any) => statusOk2(r))
+    .map((r: any) => {
+      const regionSlugRaw = s2(r?.region_slug ?? r?.RegionSlug ?? r?.slug ?? r?.Slug ?? r?.region);
+      const regionSlug = slugify2(regionSlugRaw);
+      if (!regionSlug) return null;
+
+      const name = s2(r?.region_name ?? r?.name ?? r?.Region);
+      const subtitle = s2(r?.subtitle);
+      const intro = s2(r?.intro);
+      const hero = s2(r?.hero);
+
+      return {
+        params: { region: regionSlug },
+        props: { name, subtitle, intro, hero, cities: citiesByRegion.get(regionSlug) ?? [] },
+      };
+    })
+    .filter(Boolean) as any[];
+
+  console.log("[regions/[region]] static paths =", paths.length);
+  console.log("[regions/[region]] sample =", paths.slice(0, 8).map((p) => p.params.region).join(", "));
+
+  if (!paths.length) {
+    throw new Error("[regions/[region]] Built zero paths (status filter or missing region_slug fields)");
+  }
+
+  return paths;
+}
+
+/* ---------------- page data ---------------- */
+const { region } = Astro.params as { region: string };
+const { name, subtitle, intro, hero, cities } = Astro.props as {
+  name?: string;
+  subtitle?: string;
+  intro?: string;
+  hero?: string;
+  cities?: { slug: string; name: string; subtitle: string; hero?: string }[];
+};
+
+const regionSlug = slugify(region);
+
+const pretty =
+  name || regionSlug.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+
+const accent = (ACCENTS as any)[norm(regionSlug)] ?? FALLBACK_ACCENT;
+
+const accentStyle = `
+  --accent:${accent.a};
+  --accent-200:${accent.a200};
+  --accent-50:${accent.a50};
+  --accent-800:${accent.a800};
+`;
+
+/* pills */
+const pills = [
+  { label: "Overview", href: "#overview" },
+  { label: "Cities", href: "#cities" },
+  { label: "What’s next", href: "#next" },
+];
+
+/* ---------------- crumbs ---------------- */
+const crumbs = [
+  { label: "Home", href: "/" },
+  { label: "Regions", href: "/regions" },
+  { label: pretty, href: `/regions/${regionSlug}` },
+];
+
+const cityList = Array.isArray(cities) ? cities : [];
+
+/* ---------------- SEO ---------------- */
+const metaDesc = buildMetaDescription({
+  kind: "region",
+  intro,
+  subtitle,
+  regionPretty: pretty,
+  regionSlug,
+  max: 155,
+});
+
+const headerLead = leadFrom({
+  subtitle,
+  intro,
+  fallback: `Region hub page for BC real estate.`,
+  max: 80,
+});
+---
+
+<style is:global>
+  .accent-dot { background: var(--accent); }
+  .accent-hover:hover { border-color: var(--accent-200); }
+
+  :target { scroll-margin-top: 140px; }
+
+  /* ---------------- City tiles: NATIVE (no base card chrome) ---------------- */
+  .city-row{
+    position: relative;
+    overflow: hidden;
+    border-radius: 16px;
+    padding: 0;                 /* we’ll pad inside the body */
+    background: transparent;
+    border: 1px solid rgba(148,163,184,.18);
+    box-shadow: none;
+    transition: transform 160ms ease, border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
+    display: flex;
+    align-items: stretch;
+    min-height: 118px;          /* gives the media a nice height */
+  }
+
+  /* thumb: taller + wider, full card height */
+  .city-media{
+    width: 86px;
+    flex: 0 0 86px;
+    height: auto;
+    border-top-left-radius: 16px;
+    border-bottom-left-radius: 16px;
+    overflow: hidden;
+    border-right: 1px solid rgba(148,163,184,.20);
+    background: rgba(2,6,23,.03);
+    box-shadow: 0 6px 14px rgba(15,23,42,.06);
+  }
+  .city-media img{
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+  .city-media-fallback{
+    width: 100%;
+    height: 100%;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    font-size: 0.75rem;
+    font-weight: 800;
+    color: rgba(15,23,42,.55);
+    letter-spacing: .02em;
+    background: linear-gradient(180deg, rgba(255,255,255,.7), rgba(2,6,23,.03));
+  }
+
+  /* body padding lives here */
+  .city-body{
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 16px 16px;
+  }
+
+  @media (min-width: 640px){
+    .city-row{ min-height: 126px; }
+    .city-media{ width: 96px; flex-basis: 96px; }
+    .city-body{ padding: 18px 18px; }
+  }
+
+  /* very light alternating background (subtle, not “card”) */
+  .city-row:nth-child(10n + 2)  { background: rgba(2,6,23,.012); }
+  .city-row:nth-child(10n + 3)  { background: rgba(2,6,23,.008); }
+  .city-row:nth-child(10n + 4)  { background: rgba(2,6,23,.012); }
+  .city-row:nth-child(10n + 5)  { background: rgba(2,6,23,.008); }
+  .city-row:nth-child(10n + 6)  { background: rgba(2,6,23,.010); }
+  .city-row:nth-child(10n + 7)  { background: rgba(2,6,23,.008); }
+  .city-row:nth-child(10n + 8)  { background: rgba(2,6,23,.012); }
+  .city-row:nth-child(10n + 9)  { background: rgba(2,6,23,.008); }
+  .city-row:nth-child(10n + 10) { background: rgba(2,6,23,.010); }
+
+  .city-row::before{
+    content:"";
+    position:absolute;
+    left:0; top:0; bottom:0;
+    width:0;
+    background: var(--accent);
+    opacity:0;
+    transition: width 180ms ease, opacity 180ms ease;
+    pointer-events:none;
+    border-top-left-radius:16px;
+    border-bottom-left-radius:16px;
+  }
+
+  .city-row:hover,
+  .city-row:focus-visible{
+    transform: translateY(-1px);
+    border-color: var(--accent-200);
+    background: rgba(255,255,255,.72);
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+  }
+
+  .city-row:hover::before,
+  .city-row:focus-visible::before{
+    width:6px;
+    opacity:1;
+  }
+
+  .city-title{
+    transition: color 160ms ease, transform 160ms ease;
+  }
+  .city-row:hover .city-title,
+  .city-row:focus-visible .city-title{
+    color: var(--accent-800);
+    transform: translateX(1px);
+  }
+
+  .city-arrow{
+    transition: transform 160ms ease, color 160ms ease;
+  }
+  .city-row:hover .city-arrow,
+  .city-row:focus-visible .city-arrow{
+    transform: translateX(2px);
+    color: var(--accent-800);
+  }
+
+  .city-row:hover .city-media,
+  .city-row:focus-visible .city-media{
+    border-right-color: var(--accent-200);
+  }
+
+  .sticky-pills{
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    padding-top: 0.75rem;
+    padding-bottom: 0.75rem;
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border-bottom: none;
+  }
+
+  .overview-card{
+    position: relative;
+    background: #faf7f0 !important;
+    border-color: rgba(148, 163, 184, .35) !important;
+    box-shadow: 0 10px 26px rgba(15,23,42,.06) !important;
+  }
+  .overview-card::before{
+    content:"";
+    position:absolute;
+    left: 18px;
+    top: 18px;
+    width: 36px;
+    height: 3px;
+    background: var(--accent);
+    opacity: .55;
+    border-radius: 999px;
+  }
+  .overview-card h2{
+    font-size: 0.95rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: #0f172a;
+    padding-top: 0.25rem;
+  }
+  .overview-card p{
+    margin-top: 0.5rem;
+    font-size: 0.95rem;
+    line-height: 1.65;
+    font-weight: 500;
+    color: #334155;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .city-row,
+    .city-row::before,
+    .city-title,
+    .city-arrow{
+      transition: none !important;
+    }
+    .city-row:hover{ transform:none; }
+    .city-row:hover .city-title{ transform:none; }
+    .city-row:hover .city-arrow{ transform:none; }
+  }
+</style>
+
+<Layout
+  title={`${pretty} Real Estate`}
+  description={metaDesc}
+>
+  <div style={accentStyle} class="w-full pt-6 pb-10">
+    <CrumbsBar
+      crumbs={crumbs}
+      helpLabel={`Need help in ${pretty}?`}
+      helpHref="/contact"
+    />
+
+    <PageHeader title={pretty} lead={headerLead} />
+
+    <HeroImage
+      src={normalizeImgSrc(hero)}
+      alt={`${pretty}, British Columbia`}
+      fallbackText={`Photo of ${pretty} coming soon`}
+      mobileRatio="1:1"
+      priority={true}
+      class="mt-6 mb-4"
+    />
+
+    {/* pills (STICKY) */}
+    <div class="sticky-pills mb-3 flex flex-wrap gap-2">
+      {pills.map((p) => (
+        <a
+          href={p.href}
+          class="accent-hover inline-flex items-center gap-2 rounded-full border border-slate-200 px-3 py-1.5 text-xs text-slate-600 transition hover:text-slate-900"
+        >
+          <span class="accent-dot h-1.5 w-1.5 rounded-full"></span>
+          {p.label}
+        </a>
+      ))}
+    </div>
+
+    <div class="space-y-6">
+      <div id="overview">
+        <Card class="overview-card">
+          <h2 class="text-base font-semibold text-slate-900">Overview</h2>
+          <p class="mt-2 text-sm text-slate-600">
+            {intro || "This page establishes the region before drilling into cities."}
+          </p>
+        </Card>
+      </div>
+
+      <section id="cities">
+        <h2 class="text-base font-semibold text-slate-900">Cities</h2>
+
+        {cityList.length ? (
+          <div class="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            {cityList.map((c) => {
+              const thumb = normalizeImgSrc((c as any).hero);
+              const initials = (c?.name || "")
+                .split(" ")
+                .filter(Boolean)
+                .slice(0, 2)
+                .map((w) => w[0]?.toUpperCase())
+                .join("");
+
+              return (
+                <a
+                  href={`/${c.slug}`}
+                  class="city-row group focus:outline-none"
+                >
+                  <div class="city-media" aria-hidden="true">
+                    {thumb ? (
+                      <img
+                        src={thumb}
+                        alt=""
+                        loading="lazy"
+                        decoding="async"
+                      />
+                    ) : (
+                      <div class="city-media-fallback">{initials || "BC"}</div>
+                    )}
+                  </div>
+
+                  <div class="city-body">
+                    <div class="flex items-start justify-between gap-4">
+                      <div class="min-w-0">
+                        <div class="city-title text-base font-semibold text-slate-900">
+                          {c.name}
+                        </div>
+                        {c.subtitle ? (
+                          <p class="mt-2 text-sm text-slate-600">{c.subtitle}</p>
+                        ) : null}
+                      </div>
+
+                      <span class="city-arrow mt-1 text-xs font-medium text-slate-500">→</span>
+                    </div>
+                  </div>
+                </a>
+              );
+            })}
+          </div>
+        ) : (
+          <div class="mt-4 text-sm text-slate-600">No cities found.</div>
+        )}
+      </section>
+
+      <div id="next">
+        <Card>
+          <div class="text-sm font-semibold text-slate-900">What’s next</div>
+          <p class="mt-2 text-sm text-slate-600">
+            Cities - neighbourhood hubs - market context - listings.
+          </p>
+        </Card>
+      </div>
+    </div>
+  </div>
+</Layout>

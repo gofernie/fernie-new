@@ -1,0 +1,39 @@
+/* File: src/styles/global.css */
+@import "tailwindcss";
+
+/* (optional but fine) */
+@source "../**/*.{astro,html,js,jsx,ts,tsx,md,mdx}";
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background: #ffffff;
+  color: #0f172a;
+  font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Arial,
+    "Noto Sans";
+}
+
+/* City card colour cycling (if you still use this class anywhere) */
+.city-card:nth-child(3n + 1) {
+  background: #f8fafc;
+}
+.city-card:nth-child(3n + 2) {
+  background: #f0fdf4;
+}
+.city-card:nth-child(3n + 3) {
+  background: #eff6ff;
+}
+
+/* Hide pills nav on mobile only */
+@media (max-width: 640px) {
+  .pills,
+  .pills-nav,
+  .sticky-pills,
+  .section-pills,
+  .nav-pills {
+    display: none !important;
+  }
+}

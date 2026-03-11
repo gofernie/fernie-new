@@ -1,0 +1,202 @@
+---
+// File: src/pages/mls-search/index.astro
+export const prerender = false;
+
+import Layout from "../../layouts/Layout.astro";
+import PageHeader from "../../components/ui/PageHeader.astro";
+import CrumbsBar from "../../components/ui/CrumbsBar.astro";
+
+/* ---------- query params ---------- */
+const url = new URL(Astro.request.url);
+const rawId =
+  (url.searchParams.get("id") ?? "").trim() ||
+  (url.searchParams.get("listingId") ?? "").trim() ||
+  (url.searchParams.get("pid") ?? "").trim() ||
+  (url.searchParams.get("mls") ?? "").trim();
+
+/* Pretty title: pull address from sluggy id if present */
+const decodePlus = (s: string) => decodeURIComponent(s.replace(/\+/g, " "));
+const titleFromId = (id: string) => {
+  const clean = decodePlus(id).trim();
+  if (!clean) return "";
+
+  const parts = clean.split("-").filter(Boolean);
+  const start = parts.length && /^\d{6,10}$/.test(parts[0]) ? 1 : 0;
+  const tail = parts.slice(start);
+
+  const stopWords = new Set(["british", "columbia", "bc", "canada"]);
+  const trimmed: string[] = [];
+  for (let i = 0; i < tail.length; i++) {
+    const w = tail[i].toLowerCase();
+    if (stopWords.has(w)) break;
+    if (/^[a-z]\d[a-z]\d[a-z]\d$/i.test(tail[i])) break; // postal
+    trimmed.push(tail[i]);
+  }
+
+  const s = trimmed.join(" ").trim();
+  if (!s) return "";
+
+  return s
+    .split(" ")
+    .filter(Boolean)
+    .map((w) =>
+      w.length <= 2 ? w.toUpperCase() : w.charAt(0).toUpperCase() + w.slice(1)
+    )
+    .join(" ");
+};
+
+const hasId = !!rawId;
+const mlsDigits = rawId.match(/^(\d{6,10})/)?.[1] ?? "";
+const prettyTitle = hasId
+  ? (titleFromId(rawId) || (mlsDigits ? `MLS ${mlsDigits}` : "MLS Listing"))
+  : "MLS Search";
+
+/* ---------- SEO ---------- */
+const seoTitle = hasId ? `${prettyTitle} - BC Real Estate` : `MLS Search - BC Real Estate`;
+
+const seoDesc = hasId
+  ? `Listing details for ${prettyTitle} - photos, price, map, and property info.`
+  : `Search BC MLS listings - photos, price, map, and property info.`;
+
+/* ---------------- accents (match regions header vars) ---------------- */
+const ACCENT = {
+  a: "#0ea5a4",
+  a200: "#99f6e4",
+  a50: "#f0fdfa",
+  a800: "#115e59",
+};
+
+const accentStyle = `
+  --accent:${ACCENT.a};
+  --accent-200:${ACCENT.a200};
+  --accent-50:${ACCENT.a50};
+  --accent-800:${ACCENT.a800};
+`;
+
+/* ---------------- crumbs ---------------- */
+const crumbs = [
+  { label: "Home", href: "/" },
+  { label: "MLS", href: "/mls-search" },
+  ...(hasId ? [{ label: prettyTitle, href: `/mls-search?id=${encodeURIComponent(rawId)}` }] : []),
+];
+
+/* ---------------- header lead ---------------- */
+const headerLead = hasId ? "Full listing details" : "Search BC listings";
+
+/* RealtyVis */
+const RV_BLOCK = String(import.meta.env.PUBLIC_RV_SEARCH_BLOCK ?? "").trim();
+const missingBlock = !RV_BLOCK;
+const RV_SRC = "https://cdn.realtyvis.com/js/embed.js";
+---
+
+<Layout title={seoTitle} description={seoDesc}>
+  <div style={accentStyle} class="w-full pt-6 pb-10">
+    <CrumbsBar
+      crumbs={crumbs}
+      helpLabel="Need help buying or selling?"
+      helpHref="/contact"
+    />
+
+    <PageHeader title={prettyTitle} lead={headerLead} />
+
+    <section class="mt-6">
+      {missingBlock ? (
+        <div class="rv-fallback">
+          <p><strong>Heads-up:</strong> Missing <code>PUBLIC_RV_SEARCH_BLOCK</code>.</p>
+          <p>
+            Set it in Netlify to the exact block id from RealtyVis embed code
+            (example format: <code>D0880FB6-5K3IVVUF</code>).
+          </p>
+        </div>
+      ) : (
+        <div class="rv-host">
+          <div class="rv-mount" data-rv-block={RV_BLOCK}></div>
+          <script src={RV_SRC}></script>
+        </div>
+      )}
+    </section>
+  </div>
+
+  <style>
+    /* keep your max width / edge pads consistent with the rest of the site */
+    .rv-host {
+      min-height: 1200px;
+    }
+
+    .rv-fallback{
+      border: 1px solid rgba(148,163,184,.35);
+      background: rgba(255,255,255,.7);
+      border-radius: 16px;
+      padding: 16px 16px;
+      box-shadow: 0 10px 26px rgba(15,23,42,.06);
+      max-width: 900px;
+    }
+    .rv-fallback p{
+      margin: 0.5rem 0;
+      color: #334155;
+      font-weight: 500;
+      line-height: 1.6;
+    }
+    .rv-fallback code{
+      font-size: 0.9em;
+    }
+  </style>
+
+  {/* ---------------- GLOBAL RV OVERRIDES ---------------- */}
+  <style is:global>
+    /* Normalize RV container */
+    .rv-host,
+    .rv-host .rv-mount,
+    .rv-host .rv-listingMainView{
+      width: 100% !important;
+      max-width: none !important;
+      margin: 0 !important;
+      padding: 0 !important;
+    }
+
+    /* Stack RV sections vertically */
+    .rv-block .rv-listingMainContentSections{
+      display: flex !important;
+      flex-direction: column !important;
+    }
+
+    /* DEFAULT: everything goes later */
+    .rv-block .rv-listingMainContentSections > div{
+      order: 50 !important;
+      margin-top: 0 !important;
+    }
+
+    /* 1️⃣ PHOTOS FIRST (gallery only) */
+    .rv-block .rv-listingMainContentSections > div:has(
+      .rv-listingMediaWrapper,
+      .rv-listingMedia,
+      .rv-listingGallery,
+      .rv-gallery,
+      .rv-carousel,
+      .rv-photos,
+      .rv-photo,
+      .rv-media,
+      .rv-imageGallery,
+      .rv-galleryGrid,
+      .rv-galleryWrapper
+    ){
+      order: 1 !important;
+    }
+
+    /* 🚫 IMPORTANT: image fallback EXCLUDES header */
+    .rv-block .rv-listingMainContentSections > div:has(img):not(.rv-listingHeader){
+      order: 10 !important;
+    }
+
+    /* 2️⃣ LISTING HEADER — ALWAYS DIRECTLY UNDER IMAGES */
+    .rv-block .rv-listingHeader{
+      order: 2 !important;
+    }
+
+    /* MAP NEAR BOTTOM */
+    .rv-block .rv-listingMainContentSections .rv-listingMap,
+    .rv-block .rv-listingMainContentSections > div:has(iframe){
+      order: 90 !important;
+    }
+  </style>
+</Layout>

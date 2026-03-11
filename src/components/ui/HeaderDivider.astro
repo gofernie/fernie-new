@@ -1,0 +1,61 @@
+---
+// File: src/components/ui/HeaderDivider.astro
+const {
+  variant = "mountains", // "mountains" | "line"
+  class: className = "",
+} = Astro.props;
+---
+
+<div class={`mt-4 ${className}`}>
+  {variant === "line" ? (
+    <div class="h-px w-full bg-slate-200/80"></div>
+  ) : (
+    <div class="hd-ridge relative isolate h-10 w-full overflow-hidden rounded-xl bg-gradient-to-b from-slate-50 to-white">
+      {/* subtle top rule, not a heavy “black line” */}
+      <div class="absolute inset-x-0 top-0 h-px bg-slate-200/70"></div>
+
+      {/* optional faint inner shadow to “define” the strip */}
+      <div class="absolute inset-0 ring-1 ring-slate-200/60 rounded-xl pointer-events-none"></div>
+    </div>
+  )}
+</div>
+
+<style>
+  /* Make sure pseudo elements render ABOVE the background */
+  .hd-ridge { position: relative; isolation: isolate; }
+  .hd-ridge::before,
+  .hd-ridge::after{
+    content:"";
+    position:absolute;
+    inset: 0;
+    z-index: 2;
+    pointer-events:none;
+    /* this is the important part: keep it within the 40px strip */
+    top: -10px;
+    bottom: -22px;
+    background-repeat:no-repeat;
+    background-size: 52% 120%, 58% 140%, 58% 150%, 52% 130%;
+    background-position: -10% 110%, 18% 115%, 56% 120%, 92% 115%;
+  }
+
+  /* back ridge */
+  .hd-ridge::before{
+    opacity: .80;
+    background-image:
+      radial-gradient(60% 120% at 10% 120%, rgba(148,163,184,.55) 0 40%, transparent 41%),
+      radial-gradient(70% 140% at 35% 120%, rgba(148,163,184,.42) 0 38%, transparent 39%),
+      radial-gradient(70% 150% at 60% 120%, rgba(148,163,184,.48) 0 40%, transparent 41%),
+      radial-gradient(60% 130% at 85% 120%, rgba(148,163,184,.38) 0 38%, transparent 39%);
+  }
+
+  /* front ridge */
+  .hd-ridge::after{
+    opacity: .85;
+    transform: translateY(6px);
+    background-image:
+      radial-gradient(60% 120% at 10% 120%, rgba(148,163,184,.38) 0 40%, transparent 41%),
+      radial-gradient(70% 140% at 35% 120%, rgba(148,163,184,.30) 0 38%, transparent 39%),
+      radial-gradient(70% 150% at 60% 120%, rgba(148,163,184,.34) 0 40%, transparent 41%),
+      radial-gradient(60% 130% at 85% 120%, rgba(148,163,184,.28) 0 38%, transparent 39%);
+  }
+</style>

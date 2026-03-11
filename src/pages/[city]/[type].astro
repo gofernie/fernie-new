@@ -1,0 +1,356 @@
+---
+// File: src/pages/[city]/[type].astro
+export const prerender = true;
+
+import Layout from "../../layouts/Layout.astro";
+import PageHeader from "../../components/ui/PageHeader.astro";
+import Card from "../../components/ui/Card.astro";
+import HeroImage from "../../components/ui/HeroImage.astro";
+import CrumbsBar from "../../components/ui/CrumbsBar.astro";
+import RVEmbed from "../../components/RVEmbed.astro";
+
+import { buildMetaDescription, leadFrom } from "../../lib/seo";/* ---------------- accents (match regions) ---------------- */
+const ACCENTS = {
+  kootenays: { a: "#10b981", a200: "#a7f3d0", a50: "#ecfdf5", a800: "#065f46" },
+  okanagan: { a: "#f59e0b", a200: "#fde68a", a50: "#fffbeb", a800: "#92400e" },
+  "lower-mainland": { a: "#0ea5e9", a200: "#bae6fd", a50: "#f0f9ff", a800: "#075985" },
+  "vancouver-island": { a: "#14b8a6", a200: "#99f6e4", a50: "#f0fdfa", a800: "#115e59" },
+  "northern-bc": { a: "#6366f1", a200: "#c7d2fe", a50: "#eef2ff", a800: "#3730a3" },
+  "thompson-nicola": { a: "#8b5cf6", a200: "#ddd6fe", a50: "#f5f3ff", a800: "#5b21b6" },
+  cariboo: { a: "#f43f5e", a200: "#fecdd3", a50: "#fff1f2", a800: "#9f1239" },
+};
+const FALLBACK_ACCENT = ACCENTS["lower-mainland"];
+
+/* helpers */
+const s = (v: any) => String(v ?? "").trim();
+const norm = (v: any) => s(v).toLowerCase();
+
+const slugify = (v: any) =>
+  String(v ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/&/g, "and")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+const titleCaseFromSlug = (slug: string) =>
+  slug
+    .split("-")
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+
+/* listing types */
+const TYPES = [
+  { slug: "homes", label: "Homes", desc: "Detached and single-family homes." },
+  { slug: "condos-townhomes", label: "Condos and Townhomes", desc: "Condos, townhomes, and strata properties." },
+  { slug: "land", label: "Land", desc: "Vacant land, lots, and acreage." },
+] as const;
+
+/* RV columns */
+const RV_COL_BY_TYPE: Record<string, string> = {
+  homes: "rv_homes",
+  "condos-townhomes": "rv_condos_town",
+  land: "rv_land",
+};
+
+const BLOCK_RE = /^[A-Z0-9]{8}-[A-Z0-9]{8}$/i;
+
+const stripScripts = (html: string = "") =>
+  html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
+
+function extractBlockId(raw: string) {
+  const v = s(raw);
+  if (!v) return "";
+  if (BLOCK_RE.test(v)) return v;
+
+  const clean = stripScripts(v);
+  const m = clean.match(/data-rv-block=["']?([A-Z0-9]{8}-[A-Z0-9]{8})["']?/i);
+  return (m?.[1] || "").trim();
+}
+
+function pickFirst(row: any, keys: string[]) {
+  for (const k of keys) {
+    const v = s(row?.[k]);
+    if (v) return { key: k, value: v };
+  }
+  return { key: "", value: "" };
+}
+
+function resolveRv(row: any, typeParam: string) {
+  const typeKey = typeParam.replace(/-/g, "_");
+
+  const candidates = [
+    RV_COL_BY_TYPE[typeParam],
+    `rv_${typeKey}`,
+    `rv_${typeKey}_url`,
+    `rv_${typeParam}`,
+    `rv_${typeParam}_url`,
+    "rv_block",
+    "rv_url",
+    "rv",
+  ].filter(Boolean) as string[];
+
+  const picked = row ? pickFirst(row, candidates) : { key: "", value: "" };
+  const rvCol = picked.key || (RV_COL_BY_TYPE[typeParam] || "");
+  const rvVal = picked.value;
+
+  return { candidates, rvCol, rvVal };
+}
+
+/* getStaticPaths */
+export async function getStaticPaths() {
+  const CITIES_URL = import.meta.env.PUBLIC_CITIES_JSON as string | undefined;
+  if (!CITIES_URL) return [];
+
+  const s2 = (v: any) => String(v ?? "").trim();
+  const slugify2 = (v: any) =>
+    String(v ?? "")
+      .trim()
+      .toLowerCase()
+      .replace(/&/g, "and")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+
+  const TYPES2 = [{ slug: "homes" }, { slug: "condos-townhomes" }, { slug: "land" }];
+
+  function statusOk2(r: any): boolean {
+    const raw = r?.status ?? r?.Status ?? r?.published ?? r?.Published ?? "";
+    const st = slugify2(raw);
+    if (st === "published" || st === "publish" || st === "done" || st === "live") return true;
+    if (!st) return true;
+    return false;
+  }
+
+  async function getJson2(u: string) {
+    const res = await fetch(u, { headers: { accept: "application/json,text/plain,*/*" } });
+    if (!res.ok) throw new Error(`Fetch failed: ${res.status}`);
+    return await res.json();
+  }
+
+  function toArray2(raw: any) {
+    if (Array.isArray(raw)) return raw;
+    if (Array.isArray(raw?.data)) return raw.data;
+    if (Array.isArray(raw?.rows)) return raw.rows;
+    return [];
+  }
+
+  try {
+    const raw = await getJson2(CITIES_URL);
+    const rows = toArray2(raw);
+    const ok = rows.filter((r: any) => statusOk2(r));
+
+    const bySlug = new Map<string, any>();
+    for (const r of ok) {
+      const slug = slugify2(s2(r?.city_slug ?? r?.CitySlug ?? r?.slug ?? r?.Slug));
+      if (slug) bySlug.set(slug, r);
+    }
+
+    const citySlugs = Array.from(bySlug.keys());
+
+    return citySlugs.flatMap((city) =>
+      TYPES2.map((t) => ({
+        params: { city, type: t.slug },
+        props: { cityRow: bySlug.get(city) ?? null, CITIES_URL },
+      }))
+    );
+  } catch (e) {
+    console.warn("[city]/[type] getStaticPaths failed:", e);
+    return [];
+  }
+}
+
+/* params */
+const cityParam = slugify(Astro.params.city);
+const typeParam = slugify(Astro.params.type);
+
+const typeDef = TYPES.find((t) => t.slug === typeParam);
+if (!typeDef) throw new Error(`Unknown type slug: ${typeParam || "(empty)"}`);
+
+/* props */
+const { cityRow, CITIES_URL } = Astro.props as { cityRow: any; CITIES_URL?: string };
+
+/* city fields */
+const cityName = s(cityRow?.city_name ?? cityRow?.CityName) || titleCaseFromSlug(cityParam);
+const regionName = s(cityRow?.region_name ?? cityRow?.RegionName);
+const regionSlug = slugify(cityRow?.region_slug ?? cityRow?.RegionSlug);
+const cityHero = s(cityRow?.hero ?? cityRow?.Hero);
+
+/* accent vars like regions page */
+const accent = (ACCENTS as any)[norm(regionSlug)] ?? FALLBACK_ACCENT;
+const accentStyle = `
+  --accent:${accent.a};
+  --accent-200:${accent.a200};
+  --accent-50:${accent.a50};
+  --accent-800:${accent.a800};
+`;
+
+/* RV */
+const { candidates, rvCol, rvVal } = cityRow
+  ? resolveRv(cityRow, typeParam)
+  : { candidates: [], rvCol: "", rvVal: "" };
+
+const rvBlockId = extractBlockId(rvVal);
+const hasValidBlock = BLOCK_RE.test(rvBlockId);
+
+/* SEO */
+const title = `${typeDef.label} in ${cityName}`;
+const headerLead = leadFrom({
+  subtitle: s(cityRow?.subtitle),
+  intro: s(cityRow?.intro),
+  fallback: `Browse ${typeDef.label.toLowerCase()} listings in ${cityName}.`,
+  max: 80,
+});
+
+const description = buildMetaDescription({
+  kind: "city",
+  intro: s(cityRow?.intro),
+  subtitle: s(cityRow?.subtitle),
+  cityPretty: cityName,
+  regionPretty: regionName || "BC",
+  regionSlug,
+  max: 155,
+});
+
+/* crumbs */
+const crumbs = [
+  { label: "Home", href: "/" },
+  { label: "Regions", href: "/regions" },
+  ...(regionSlug ? [{ label: regionName || titleCaseFromSlug(regionSlug), href: `/regions/${regionSlug}` }] : []),
+  { label: cityName, href: `/${cityParam}` },
+  { label: typeDef.label, href: `/${cityParam}/${typeParam}` },
+];
+---
+
+<style is:global>
+  .accent-dot { background: var(--accent); }
+  .accent-hover:hover { border-color: var(--accent-200); }
+
+  .rv-native {
+    padding: 0 !important;
+    margin: 0 !important;
+    background: transparent !important;
+    border: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    overflow: visible !important;
+  }
+
+  .rv-native iframe {
+    border: 0 !important;
+    background: transparent !important;
+    display: block;
+    width: 100%;
+  }
+
+  .rv-block, .rv-block .rv-gridView { padding: 0 !important; }
+
+  .type-pills { display:flex; flex-wrap:wrap; gap:.5rem; margin-top:.75rem; }
+  .type-pill{
+    display:inline-flex; align-items:center; gap:.4rem;
+    padding:.35rem .7rem; border-radius:999px;
+    border:1px solid #e2e8f0; font-size:.75rem; font-weight:700; line-height:1;
+    color:#334155; background:#fff; opacity:.75;
+    transition: opacity 120ms ease, color 120ms ease, border-color 120ms ease;
+    text-decoration:none;
+  }
+  .type-pill:hover{ opacity:.95; border-color: var(--accent-200); }
+  .type-pill--active{ opacity:1; color:#0f172a; border-color:#94a3b8; }
+  .type-pill-dot{ width:.35rem; height:.35rem; border-radius:999px; background:#94a3b8; flex-shrink:0; }
+  .type-pill--active .type-pill-dot{ background:#0f172a; }
+
+  .native-section{ margin-top:1rem; }
+  .native-section p{ margin:.35rem 0 0 0; opacity:.75; }
+
+  .rv-fallback{
+    margin-top:12px; padding:12px 16px;
+    background:#fff3cd; border:1px solid #ffe69c; border-radius:12px; color:#5c3c00;
+  }
+  .rv-fallback a{ font-weight:800; text-decoration:underline; }
+  .rv-fallback code{ font-weight:800; }
+
+  .dev-debug{
+    margin-top:.75rem; padding:.75rem;
+    font-size:12px; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px;
+    white-space:pre-wrap; opacity:.85;
+  }
+</style>
+
+<Layout title={title} description={description}>
+  <div style={accentStyle} class="w-full pt-6 pb-10">
+    <CrumbsBar crumbs={crumbs} />
+    <PageHeader title={title} lead={headerLead} />
+
+    {cityHero ? (
+      <HeroImage
+        src={cityHero}
+        alt={`${cityName}, British Columbia`}
+        fallbackText={`Photo of ${cityName} coming soon`}
+        mobileRatio="1:1"
+        priority={true}
+        class="mt-6 mb-4"
+      />
+    ) : null}
+
+    <div class="type-pills">
+      {TYPES.map((t) => {
+        const active = t.slug === typeParam;
+        return (
+          <a
+            href={`/${cityParam}/${t.slug}`}
+            class={`type-pill ${active ? "type-pill--active" : ""}`}
+            aria-current={active ? "page" : undefined}
+          >
+            <span
+              class="type-pill-dot"
+              style={active ? "background: var(--accent);" : undefined}
+              aria-hidden="true"
+            ></span>
+            {t.label}
+          </a>
+        );
+      })}
+    </div>
+
+    <section class="native-section">
+      <Card>
+        <h2 class="text-base font-semibold text-slate-900">Listings</h2>
+        <p class="mt-2 text-sm text-slate-600">
+          Browse {typeDef.label.toLowerCase()} listings in {cityName}.
+        </p>
+
+        <div class="rv-native mt-4">
+          {!CITIES_URL ? (
+            <div class="rv-fallback">
+              Missing <code>PUBLIC_CITIES_JSON</code>
+            </div>
+          ) : !cityRow ? (
+            <div class="rv-fallback">
+              City row not found for <code>{cityParam}</code>
+            </div>
+          ) : hasValidBlock ? (
+            <RVEmbed block={rvBlockId} minHeight="1100px" showSkeleton={false} />
+          ) : (
+            <div class="rv-fallback">
+              <p><strong>No valid RealtyVis block found.</strong></p>
+              <p>
+                Tried column <code>{rvCol || "(none)"}</code> for type <code>{typeParam}</code>.
+              </p>
+              <p style="opacity:.85; margin-top:.25rem;">
+                Put an 8-8 block id (XXXXXXXX-XXXXXXXX) in the Cities sheet column for this type.
+              </p>
+            </div>
+          )}
+        </div>
+
+        <pre class="dev-debug">
+{`type=${typeParam}
+rvCol=${rvCol}
+rvVal=${rvVal}
+rvBlockId=${rvBlockId}
+candidates=${candidates.join(", ")}`}
+        </pre>
+      </Card>
+    </section>
+  </div>
+</Layout>

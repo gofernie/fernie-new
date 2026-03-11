@@ -1,0 +1,121 @@
+---
+// File: src/layouts/Layout.astro
+import "../styles/global.css";
+
+const {
+  title = "BC Real Estate",
+  description = "A structured guide to British Columbia real estate by region.",
+  // ✅ smaller gutters on mobile, same desktop width
+  mainClass = "mx-auto w-full max-w-5xl px-3 sm:px-4 md:px-6 pt-6 pb-12",
+} = Astro.props;
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+
+    <style is:global>
+      html { scrollbar-gutter: stable; }
+      body { overflow-y: scroll; }
+
+      /* PhotoSwipe: force true full-viewport on mobile */
+      @media (max-width: 640px) {
+        .pswp {
+          position: fixed !important;
+          inset: 0 !important;
+          width: 100vw !important;
+          height: 100vh !important;
+          max-width: none !important;
+          max-height: none !important;
+          margin: 0 !important;
+          z-index: 999999 !important;
+        }
+
+        .pswp__scroll-wrap {
+          position: absolute !important;
+          inset: 0 !important;
+          width: 100vw !important;
+          height: 100vh !important;
+          max-width: none !important;
+          max-height: none !important;
+        }
+
+        .pswp__container,
+        .pswp__item {
+          width: 100vw !important;
+          height: 100vh !important;
+          max-width: none !important;
+          max-height: none !important;
+        }
+
+        .pswp__bg {
+          position: absolute !important;
+          inset: 0 !important;
+        }
+      }
+    </style>
+  </head>
+
+  <body>
+    <div class="min-h-screen">
+      <header class="border-b border-slate-200 bg-white">
+        <div class="mx-auto w-full max-w-5xl px-3 sm:px-4 md:px-6 py-4">
+          <div class="flex items-center justify-between">
+            <a href="/" class="font-semibold tracking-tight">
+              BC Real Estate
+            </a>
+
+            <nav class="flex items-center gap-4 text-sm text-slate-600">
+              <a class="hover:text-slate-900" href="/regions">Regions</a>
+              <a class="hover:text-slate-900" href="/collections">Collections</a>
+            </nav>
+          </div>
+        </div>
+      </header>
+
+      <main class={mainClass}>
+        <slot />
+      </main>
+
+      <footer class="border-t border-slate-200 bg-white">
+        <div class="mx-auto w-full max-w-5xl px-3 sm:px-4 md:px-6 py-6 text-sm text-slate-500">
+          © {new Date().getFullYear()} BC Real Estate
+        </div>
+      </footer>
+    </div>
+
+    <!-- Optional: safe nudge only (no hiding, no pointer-events changes) -->
+    <script is:inline>
+      (() => {
+        function nudgeResize() {
+          // a couple pulses is enough - no observers, no class toggles
+          requestAnimationFrame(() => window.dispatchEvent(new Event("resize")));
+          setTimeout(() => window.dispatchEvent(new Event("resize")), 120);
+          setTimeout(() => window.dispatchEvent(new Event("resize")), 260);
+        }
+
+        // Watch for PhotoSwipe being opened by class change, then nudge
+        const mo = new MutationObserver(() => {
+          const pswp = document.querySelector(".pswp");
+          if (!pswp) return;
+
+          const isOpen =
+            pswp.classList.contains("pswp--open") ||
+            pswp.getAttribute("aria-hidden") === "false";
+
+          if (isOpen) nudgeResize();
+        });
+
+        mo.observe(document.documentElement, {
+          attributes: true,
+          subtree: true,
+          attributeFilter: ["class", "aria-hidden"],
+        });
+      })();
+    </script>
+  </body>
+</html>

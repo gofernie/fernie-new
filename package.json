@@ -1,0 +1,21 @@
+{
+  "name": "bcre",
+  "type": "module",
+  "version": "0.0.1",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "astro": "astro"
+  },
+  "dependencies": {
+    "@tailwindcss/vite": "^4.1.18",
+    "astro": "^5.16.9",
+    "chart.js": "^4.5.1",
+    "tailwindcss": "^4.1.18"
+  },
+  "devDependencies": {
+    "@astrojs/netlify": "^6.6.4",
+    "autoprefixer": "^10.4.23"
+  }
+}

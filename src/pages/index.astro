@@ -1,0 +1,189 @@
+---
+// File: src/pages/index.astro
+export const prerender = true;
+
+import Layout from "../layouts/Layout.astro";
+import PageHeader from "../components/ui/PageHeader.astro";
+import Card from "../components/ui/Card.astro";
+import CrumbsBar from "../components/ui/CrumbsBar.astro";
+import HeroImage from "../components/ui/HeroImage.astro";
+
+/* ---------------- crumbs ---------------- */
+const crumbs = [{ label: "Home", href: "/" }];
+
+/* ---------------- hero ---------------- */
+const heroSrc =
+  "https://imagedelivery.net/Az3x6Ld2gouPPtikaqezkQ/87c30078-7c1a-48a1-b2ec-30f1e1daec00/hero";
+---
+
+<Layout
+  title="BC Real Estate"
+  description="A structured guide to British Columbia real estate by region."
+>
+  <div class="w-full pt-6 pb-10">
+    <CrumbsBar crumbs={crumbs} />
+
+    {/* HERO */}
+    <section class="mt-4">
+      <div class="relative overflow-hidden rounded-3xl border border-slate-200 bg-white">
+        <div
+          aria-hidden="true"
+          class="pointer-events-none absolute inset-0 bg-gradient-to-br from-slate-50 via-white to-slate-50"
+        />
+
+        <div class="relative grid gap-6 p-5 sm:p-7 lg:grid-cols-12 lg:items-center">
+          <div class="lg:col-span-5">
+            <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">
+              British Columbia - structured by geography
+            </div>
+
+            <h1 class="mt-2 text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl">
+              British Columbia Real Estate
+            </h1>
+
+            <p class="mt-3 text-sm text-slate-600">
+              Start with regions. This site is structured to match BC geography - then expands into cities and neighbourhoods.
+            </p>
+
+            <div class="mt-5 flex flex-wrap items-center gap-3">
+              <a
+                href="/regions"
+                class="inline-flex items-center rounded-xl border border-slate-900 bg-slate-900 px-4 py-2 text-sm font-semibold text-white"
+              >
+                Explore regions
+              </a>
+              <a
+                href="#how-it-works"
+                class="inline-flex items-center rounded-xl border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-900 hover:bg-slate-50"
+              >
+                How it works
+              </a>
+            </div>
+
+            <div class="mt-4 text-xs text-slate-500">
+              Clean structure first - depth second.
+            </div>
+          </div>
+
+          <div class="lg:col-span-7">
+            <HeroImage
+              src={heroSrc}
+              alt="Mid-century modern illustration representing British Columbia real estate"
+              fallbackText="British Columbia regions"
+              mobileRatio="16:9"
+              priority={true}
+              class="rounded-2xl border border-slate-200 bg-slate-50"
+            />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    {/* OVERVIEW / THESIS CARD */}
+    <section class="mt-6">
+      <div class="rounded-2xl border border-slate-200 bg-white p-6 sm:p-7">
+        <h2 class="text-base font-semibold text-slate-900">
+          A structured way to explore BC real estate
+        </h2>
+        <p class="mt-2 max-w-3xl text-sm text-slate-600">
+          Most real estate sites start with listings and filters. This one starts
+          with geography. Regions come first, then cities, then neighbourhoods —
+          with market context added only where it helps you make better decisions.
+        </p>
+        <p class="mt-2 max-w-3xl text-sm text-slate-600">
+          The goal isn’t to overwhelm you with data, but to make it easier to
+          understand where you’re looking, how places relate to each other, and
+          what actually matters before you dive into listings.
+        </p>
+      </div>
+    </section>
+
+    {/* PRIMARY ENTRY CARDS */}
+    <div class="mt-7 grid gap-5 lg:grid-cols-3">
+      <div class="rounded-2xl border border-slate-300 bg-slate-50 p-6">
+        <div class="text-sm font-semibold text-slate-900">Start here</div>
+        <p class="mt-2 text-sm text-slate-600">
+          Regions are the top-level structure. Each region will grow into cities,
+          neighbourhoods, and market context.
+        </p>
+        <a
+          href="/regions"
+          class="mt-4 inline-flex items-center rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-900 transition-colors hover:bg-slate-50"
+        >
+          Browse regions
+        </a>
+      </div>
+
+      <div class="rounded-2xl border border-amber-200 bg-amber-50 p-6">
+        <div class="text-sm font-semibold text-slate-900">Collections</div>
+        <p class="mt-2 text-sm text-slate-700">
+          Curated groupings that cut across geography - lifestyle, property type,
+          and practical ways people actually search.
+        </p>
+        <a
+          href="/collections"
+          class="mt-4 inline-flex items-center rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-900 transition-colors hover:bg-amber-50"
+        >
+          View collections
+        </a>
+      </div>
+
+      <div class="rounded-2xl border border-emerald-200 bg-emerald-50 p-6">
+        <div class="text-sm font-semibold text-slate-900">What’s coming</div>
+        <p class="mt-2 text-sm text-slate-700">
+          City pages, neighbourhood guides, and listing entry points - added only
+          once the structure stays consistent.
+        </p>
+        <a
+          href="/roadmap"
+          class="mt-4 inline-flex items-center rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-900 transition-colors hover:bg-emerald-50"
+        >
+          See what’s next
+        </a>
+      </div>
+    </div>
+
+    {/* HOW IT WORKS */}
+    <section id="how-it-works" class="mt-10">
+      <h2 class="text-lg font-semibold text-slate-900 sm:text-xl">
+        How this site is structured
+      </h2>
+      <p class="mt-2 max-w-3xl text-sm text-slate-600">
+        The goal is simple - match real geography, keep navigation predictable,
+        and add depth only where it helps.
+      </p>
+
+      <div class="mt-5 grid gap-4 lg:grid-cols-3">
+        <Card>
+          <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">
+            Step 1
+          </div>
+          <div class="mt-1 text-sm font-semibold text-slate-900">Regions</div>
+          <p class="mt-2 text-sm text-slate-600">
+            High-level hubs that anchor everything else.
+          </p>
+        </Card>
+
+        <Card>
+          <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">
+            Step 2
+          </div>
+          <div class="mt-1 text-sm font-semibold text-slate-900">Cities</div>
+          <p class="mt-2 text-sm text-slate-600">
+            Each region expands into cities with local context.
+          </p>
+        </Card>
+
+        <Card>
+          <div class="text-xs font-semibold uppercase tracking-wide text-slate-500">
+            Step 3
+          </div>
+          <div class="mt-1 text-sm font-semibold text-slate-900">Neighbourhoods</div>
+          <p class="mt-2 text-sm text-slate-600">
+            Where the detail lives - guides, types, and listings.
+          </p>
+        </Card>
+      </div>
+    </section>
+  </div>
+</Layout>

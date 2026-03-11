@@ -1,0 +1,768 @@
+---
+// File: src/pages/[city]/index.astro
+export const prerender = true;
+
+import Layout from "../../layouts/Layout.astro";
+import PageHeader from "../../components/ui/PageHeader.astro";
+import Card from "../../components/ui/Card.astro";
+import HeroImage from "../../components/ui/HeroImage.astro";
+import CrumbsBar from "../../components/ui/CrumbsBar.astro";
+
+import { buildMetaDescription, leadFrom } from "../../lib/seo";
+/* accents */
+const ACCENTS = {
+  kootenays: { a: "#10b981", a200: "#a7f3d0", a50: "#ecfdf5", a800: "#065f46" },
+  okanagan: { a: "#f59e0b", a200: "#fde68a", a50: "#fffbeb", a800: "#92400e" },
+  "lower-mainland": { a: "#0ea5e9", a200: "#bae6fd", a50: "#f0f9ff", a800: "#075985" },
+  "vancouver-island": { a: "#14b8a6", a200: "#99f6e4", a50: "#f0fdfa", a800: "#115e59" },
+  "northern-bc": { a: "#6366f1", a200: "#c7d2fe", a50: "#eef2ff", a800: "#3730a3" },
+  "thompson-nicola": { a: "#8b5cf6", a200: "#ddd6fe", a50: "#f5f3ff", a800: "#5b21b6" },
+  cariboo: { a: "#f43f5e", a200: "#fecdd3", a50: "#fff1f2", a800: "#9f1239" },
+} as const;
+
+const FALLBACK_ACCENT = ACCENTS["lower-mainland"];
+
+/* helpers (page scope) */
+function s(v: any) {
+  return String(v ?? "").trim();
+}
+function norm(v: any) {
+  return s(v).toLowerCase();
+}
+
+/* ---------- safe contextual region link (works for ALL cities) ---------- */
+function escapeHtml(input: string) {
+  // prevents any accidental HTML in Sheet content from rendering
+  return String(input ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+function escapeRegExp(str: string) {
+  return String(str ?? "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function linkFirstOccurrence(plainText: string, needle: string, href: string) {
+  const safe = escapeHtml(plainText);
+  const needleSafe = escapeHtml(needle);
+  if (!needleSafe) return safe;
+
+  // Replace the first occurrence only (no global flag)
+  const re = new RegExp(`\\b${escapeRegExp(needleSafe)}\\b`);
+  if (!re.test(safe)) return safe;
+
+  const a = `<a href="${href}" class="underline underline-offset-4">${needleSafe}</a>`;
+  return safe.replace(re, a);
+}
+
+/* lifestyle formatting (turn **Heading** into header rows) */
+function splitLifestyle(md?: string) {
+  const raw = String(md ?? "").trim();
+  if (!raw) return [];
+
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line) => {
+      const m = line.match(/^\*\*(.+?)\*\*$/);
+      if (m) return { kind: "h" as const, text: m[1].trim() };
+      return { kind: "p" as const, text: line };
+    });
+}
+
+/* neighbourhood row type */
+type NeighbourhoodRow = {
+  neighbourhood_slug?: string;
+  neighbourhood_name?: string;
+  city_slug?: string;
+  city_name?: string;
+  card_image?: string;
+  card_subtitle?: string;
+  sort_order?: any;
+  status?: string;
+};
+
+/* ---------- getStaticPaths (Cities + optional Neighbourhood teaser) ---------- */
+export async function getStaticPaths() {
+  // local helpers (guaranteed in-scope for getStaticPaths)
+  const s = (v: any) => String(v ?? "").trim();
+  const norm = (v: any) => s(v).toLowerCase();
+
+  const CITIES_URL = String(import.meta.env.PUBLIC_CITIES_JSON ?? "").trim();
+  const HOODS_URL = String(import.meta.env.PUBLIC_NEIGHBOURHOODS_JSON ?? "").trim();
+
+  if (!CITIES_URL) throw new Error("[cities/[city]] PUBLIC_CITIES_JSON missing/blank");
+
+  const toArray = (raw: any) =>
+    Array.isArray(raw)
+      ? raw
+      : Array.isArray(raw?.data)
+      ? raw.data
+      : Array.isArray(raw?.rows)
+      ? raw.rows
+      : [];
+
+  const isPublished = (v: any) => {
+    const t = String(v ?? "").trim().toLowerCase();
+    return t === "published" || t === "publish" || t === "live" || t === "public";
+  };
+
+  const num = (v: any, fallback = 9999) => {
+    const n = Number(String(v ?? "").trim());
+    return Number.isFinite(n) ? n : fallback;
+  };
+
+  const fetchJson = async (url: string, ms = 25000) => {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), ms);
+    try {
+      const res = await fetch(url, {
+        signal: ctrl.signal,
+        headers: { accept: "application/json,text/plain,*/*" },
+      });
+
+      const ct = res.headers.get("content-type") || "";
+      if (!res.ok) {
+        const body = await res.text().catch(() => "");
+        throw new Error(`[cities/[city]] fetch failed ${res.status} (${ct}) ${body.slice(0, 140)}`);
+      }
+
+      if (!ct.includes("application/json") && !ct.includes("text/plain")) {
+        const txt = await res.text();
+        throw new Error(`[cities/[city]] Not JSON. content-type=${ct}. First 140: ${txt.slice(0, 140)}`);
+      }
+
+      return await res.json();
+    } finally {
+      clearTimeout(t);
+    }
+  };
+
+  const rawCities = await fetchJson(CITIES_URL, 25000);
+  const cityRows = toArray(rawCities);
+
+  const publishedCities = cityRows.filter((r: any) => isPublished(r?.status));
+  if (!publishedCities.length) throw new Error("[cities/[city]] No published cities found.");
+
+  // Optional neighbourhoods
+  let hoodsByCity = new Map<string, NeighbourhoodRow[]>();
+
+  if (HOODS_URL) {
+    try {
+      const rawHoods = await fetchJson(HOODS_URL, 25000);
+      const hoodRows = toArray(rawHoods).filter((h: any) => isPublished(h?.status)) as NeighbourhoodRow[];
+
+      for (const h of hoodRows) {
+        const key = norm(h?.city_slug);
+        if (!key) continue;
+        const arr = hoodsByCity.get(key) ?? [];
+        arr.push(h);
+        hoodsByCity.set(key, arr);
+      }
+
+      for (const [k, arr] of hoodsByCity.entries()) {
+        arr.sort((a, b) => num((a as any)?.sort_order) - num((b as any)?.sort_order));
+        hoodsByCity.set(k, arr.slice(0, 5)); // 5 + CTA card later
+      }
+    } catch (e) {
+      console.warn("[cities/[city]] neighbourhood fetch failed (non-fatal)", e);
+      hoodsByCity = new Map();
+    }
+  }
+
+  const paths = publishedCities
+    .map((r: any) => {
+      const citySlugRaw = s(r?.city_slug ?? r?.slug ?? r?.Slug);
+      const key = norm(citySlugRaw);
+      if (!key) return null;
+
+      return {
+        params: { city: key },
+        props: {
+          city_name: s(r?.city_name),
+          city_slug: citySlugRaw,
+          subtitle: s(r?.subtitle),
+          intro: s(r?.intro),
+          lifestyle: s(r?.lifestyle),
+          region_slug: s(r?.region_slug),
+          region_name: s(r?.region_name),
+          hero: s(r?.hero),
+
+          lifestyle_flags: s(r?.lifestyle_flags),
+          lifestyle_primary: s(r?.lifestyle_primary),
+          lifestyle_secondary: s(r?.lifestyle_secondary),
+
+          neighbourhoodTeaser: hoodsByCity.get(key) ?? [],
+        },
+      };
+    })
+    .filter(Boolean) as any[];
+
+  return paths;
+}
+
+/* ---------- page data ---------- */
+const { city } = Astro.params as { city: string };
+
+const {
+  city_name,
+  city_slug,
+  subtitle,
+  intro,
+  lifestyle,
+  region_slug,
+  region_name,
+  hero,
+
+  lifestyle_flags,
+  lifestyle_primary,
+  lifestyle_secondary,
+
+  neighbourhoodTeaser = [],
+} = Astro.props as {
+  city_name?: string;
+  city_slug?: string;
+  subtitle?: string;
+  intro?: string;
+  lifestyle?: string;
+  region_slug?: string;
+  region_name?: string;
+  hero?: string;
+
+  lifestyle_flags?: string;
+  lifestyle_primary?: string;
+  lifestyle_secondary?: string;
+
+  neighbourhoodTeaser?: NeighbourhoodRow[];
+};
+
+const cityPretty =
+  city_name || String(city_slug || city).replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+
+const regionSlug = s(region_slug);
+const regionPretty =
+  region_name || (regionSlug ? regionSlug.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) : "BC");
+
+const accent = (ACCENTS as any)[norm(regionSlug)] ?? FALLBACK_ACCENT;
+
+const accentStyle = `
+  --accent:${accent.a};
+  --accent-200:${accent.a200};
+  --accent-50:${accent.a50};
+  --accent-800:${accent.a800};
+`;
+
+/* flags */
+const parseFlags = (raw: any): string[] =>
+  s(raw)
+    ? s(raw)
+        .split(/[;,|]/g)
+        .map((p) => p.trim().toLowerCase().replace(/\s+/g, "_").replace(/-+/g, "_"))
+        .filter(Boolean)
+    : [];
+
+const titleizeFlag = (f: string) => String(f || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+
+const cityFlags = parseFlags(lifestyle_flags);
+const primaryFlags = parseFlags(lifestyle_primary);
+const secondaryFlags = parseFlags(lifestyle_secondary);
+const allFlags = Array.from(new Set([...primaryFlags, ...secondaryFlags, ...cityFlags]));
+
+/* lifestyle rows */
+const lifestyleRows = splitLifestyle(lifestyle);
+
+/* neighbourhood teaser */
+const hasNeighbourhoodTeaser = Array.isArray(neighbourhoodTeaser) && neighbourhoodTeaser.length > 0;
+const neighbourhoodCards = Array.isArray(neighbourhoodTeaser) ? neighbourhoodTeaser.slice(0, 5) : [];
+
+/* pills */
+const pills = [
+  { label: "Overview", href: "#overview" },
+  ...(hasNeighbourhoodTeaser ? [{ label: "Neighbourhoods", href: "#neighbourhoods" }] : []),
+  ...(lifestyle && lifestyle.trim() ? [{ label: "Lifestyle", href: "#lifestyle" }] : []),
+  { label: "What’s next", href: "#next" },
+];
+
+/* crumbs */
+const crumbs = [
+  { label: "Home", href: "/" },
+  { label: "Regions", href: "/regions" },
+  ...(regionSlug ? [{ label: regionPretty, href: "/regions/" + regionSlug }] : []),
+  { label: cityPretty, href: "/" + city },
+];
+
+/* SEO */
+const metaDesc = buildMetaDescription({
+  kind: "city",
+  intro,
+  subtitle,
+  cityPretty,
+  regionPretty,
+  regionSlug,
+  max: 155,
+});
+
+const headerLead = leadFrom({
+  subtitle,
+  intro,
+  fallback: "City hub page for " + regionPretty + " real estate.",
+  max: 80,
+});
+
+/* overview text (plain in Sheets, linked at render-time - works for ALL regions) */
+const introFallback = `Start here for ${cityPretty} real estate - then drill into listings and neighbourhoods.`;
+const introRaw = intro || introFallback;
+
+// Only link when we actually have a region page to link to
+const regionHref = regionSlug ? `/regions/${regionSlug}` : "";
+const introHtml =
+  regionSlug && regionPretty && regionPretty !== "BC" && regionHref
+    ? linkFirstOccurrence(introRaw, regionPretty, regionHref)
+    : escapeHtml(introRaw);
+
+/* listing tiles w/ icons (like your screenshot) */
+const listingTiles = [
+  { icon: "🏠", label: "Homes", href: "/" + city + "/homes", desc: "Family homes, acreages, and newer builds", tag: "View listings" },
+  { icon: "🏢", label: "Condos and Townhomes", href: "/" + city + "/condos-townhomes", desc: "Lock-and-leave options and entry points", tag: "View listings" },
+  { icon: "🌲", label: "Land", href: "/" + city + "/land", desc: "Lots, small acreages, and rural parcels", tag: "View listings" },
+ { icon: "📊", label: cityPretty + " Insider", href: "/" + city + "/insider", desc: "Weekly market signals, price drops, and local real estate analysis", tag: "View market insights", featured: true },
+];
+---
+
+<style is:global>
+  .accent-dot { background: var(--accent); }
+  .accent-hover:hover { border-color: var(--accent-200); }
+  :target { scroll-margin-top: 140px; }
+
+  /* pills */
+  .sticky-pills {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    padding-top: 0.75rem;
+    padding-bottom: 0.75rem;
+    background: rgba(255, 255, 255, 0.92);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    margin-top: 5px;
+  }
+  @media (max-width: 640px) {
+    .sticky-pills { position: static; backdrop-filter: none; -webkit-backdrop-filter: none; }
+  }
+
+  /* listing grid */
+  .listing-grid{
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    gap:0.75rem;
+  }
+  @media (min-width: 640px){
+    .listing-grid{
+      grid-template-columns:repeat(2, minmax(0,1fr));
+    }
+  }
+  @media (min-width: 1280px){
+    .listing-grid{
+      grid-template-columns:repeat(4, minmax(0,1fr));
+    }
+  }
+  .listing-grid > *{
+    min-width:0;
+  }
+
+  /* --------- tiles (mirror region city-row behavior) --------- */
+  /* listing cards */
+.action-row{
+  position: relative;
+  overflow: hidden;
+  min-width: 0;
+  border-radius: 16px;
+  padding: 18px 18px;
+
+  background: #ffffff;
+  border: 1px solid rgba(148,163,184,.30);
+  box-shadow: 0 2px 8px rgba(15,23,42,.04);
+
+  transition:
+    transform 160ms ease,
+    border-color 160ms ease,
+    background 160ms ease,
+    box-shadow 160ms ease;
+}
+
+.action-row::before{
+  content:"";
+  position:absolute;
+  left:0;
+  top:0;
+  bottom:0;
+  width:0;
+  background: var(--accent);
+  opacity:0;
+  transition: width 180ms ease, opacity 180ms ease;
+  pointer-events:none;
+  border-top-left-radius:16px;
+  border-bottom-left-radius:16px;
+}
+
+.action-row:hover,
+.action-row:focus-visible{
+  transform: translateY(-2px);
+  border-color: var(--accent-200);
+  background:#ffffff;
+  box-shadow: 0 12px 32px rgba(15,23,42,.10);
+}
+
+.action-row:hover::before,
+.action-row:focus-visible::before{
+  width:6px;
+  opacity:1;
+}
+
+.featured-card{
+  border-color: var(--accent-200);
+}
+
+.featured-card::after{
+  content:"";
+  position:absolute;
+  left:0;
+  right:0;
+  top:0;
+  height:3px;
+  background: var(--accent);
+  opacity:.9;
+}
+
+  /* icon bubble (subtle, like screenshot) */
+  .action-ico{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 10px;
+    background: rgba(2,6,23,.04);
+    border: 1px solid rgba(148,163,184,.22);
+    font-size: 14px;
+    line-height: 1;
+    flex: 0 0 auto;
+  }
+
+  .action-title{
+    transition: color 160ms ease, transform 160ms ease;
+  }
+  .action-row:hover .action-title,
+  .action-row:focus-visible .action-title{
+    color: var(--accent-800);
+    transform: translateX(1px);
+  }
+
+  .action-arrow{
+    transition: transform 160ms ease, color 160ms ease;
+  }
+  .action-row:hover .action-arrow,
+  .action-row:focus-visible .action-arrow{
+    transform: translateX(2px);
+    color: var(--accent-800);
+  }
+
+  /* overview card */
+  .overview-card{
+    position: relative;
+    background: #faf7f0 !important;
+    border-color: rgba(148, 163, 184, .35) !important;
+    box-shadow: 0 10px 26px rgba(15,23,42,.06) !important;
+  }
+  .overview-card::before{
+    content:"";
+    position:absolute;
+    left: 18px;
+    top: 18px;
+    width: 36px;
+    height: 3px;
+    background: var(--accent);
+    opacity: .55;
+    border-radius: 999px;
+  }
+  .overview-card h2{
+    font-size: 0.95rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+    color: #0f172a;
+    padding-top: 0.25rem;
+  }
+  .overview-card p{
+    margin-top: 0.5rem;
+    font-size: 0.95rem;
+    line-height: 1.65;
+    font-weight: 500;
+    color: #334155;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .action-row,
+    .action-row::before,
+    .action-title,
+    .action-arrow{
+      transition: none !important;
+    }
+    .action-row:hover{ transform:none; }
+    .action-row:hover .action-title{ transform:none; }
+    .action-row:hover .action-arrow{ transform:none; }
+  }
+
+  .overview-card a {
+    text-decoration-line: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 4px;
+    text-decoration-color: rgba(15,23,42,.25);
+  }
+  .overview-card a:hover {
+    text-decoration-color: rgba(15,23,42,.45);
+    color: inherit;
+  }
+
+  /* region CTA button (white → region tint on hover, like home page) */
+  .region-cta-btn{
+    background: #fff;
+    color: #0f172a;
+    border: 1px solid rgba(148,163,184,.35);
+    transition: background 160ms ease, border-color 160ms ease, color 160ms ease;
+  }
+  .region-cta-btn:hover,
+  .region-cta-btn:focus-visible{
+    background: var(--accent-50);
+    border-color: var(--accent-200);
+    color: #0f172a;
+  }
+  .region-cta-btn:focus-visible{
+    outline: 2px solid var(--accent-200);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .region-cta-btn{ transition:none !important; }
+  }
+
+  /* lifestyle spacing - softer editorial rhythm */
+  .lifestyle-block {
+    margin-top: 0.5rem;
+  }
+
+  .lifestyle-h{
+    margin-top: 0.85rem;
+    margin-bottom: 0.25rem;
+    line-height: 1.3;
+    letter-spacing: -0.01em;
+  }
+
+  .lifestyle-p{
+    margin-top: 0;
+    margin-bottom: 0.65rem;
+  }
+
+  .lifestyle-p:last-child{
+    margin-bottom: 0;
+  }
+</style>
+
+<Layout title={`${cityPretty} Real Estate - ${regionPretty}`} description={metaDesc}>
+  <div style={accentStyle} class="w-full pt-6 pb-10">
+    <CrumbsBar crumbs={crumbs} />
+
+    <PageHeader title={cityPretty} lead={headerLead} />
+
+    <HeroImage
+      src={s(hero)}
+      alt={`${cityPretty}, British Columbia`}
+      fallbackText={`Photo of ${cityPretty} coming soon`}
+      mobileRatio="1:1"
+      priority={true}
+      class="mt-6 mb-4"
+    />
+
+    <div class="sticky-pills mb-3 flex flex-wrap gap-2">
+      {pills.map((p) => (
+        <a
+          href={p.href}
+          class="accent-hover inline-flex items-center gap-2 rounded-full border border-slate-200 px-3 py-1.5 text-xs text-slate-600 transition hover:text-slate-900"
+        >
+          <span class="accent-dot h-1.5 w-1.5 rounded-full"></span>
+          {p.label}
+        </a>
+      ))}
+    </div>
+
+    {allFlags.length ? (
+      <div class="mt-2 mb-4 flex flex-wrap gap-2">
+        {allFlags.map((f) => (
+          <span
+            class="inline-flex items-center rounded-full border bg-white px-3 py-1 text-xs text-slate-600"
+            style="border-color: rgba(148,163,184,.4);"
+          >
+            {titleizeFlag(f)}
+          </span>
+        ))}
+      </div>
+    ) : null}
+
+    <div class="space-y-6">
+      <div id="overview">
+        <Card class="overview-card">
+          <h2 class="text-base font-semibold text-slate-900">Overview</h2>
+          <p class="mt-2 text-sm text-slate-600" set:html={introHtml} />
+        </Card>
+      </div>
+
+      <section>
+        <h2 class="text-base font-semibold text-slate-900">Browse {cityPretty} listings</h2>
+
+        <div class="listing-grid mt-4">
+          {listingTiles.map((t) => (
+            <a href={t.href} class={`action-row group block focus:outline-none ${t.featured ? "featured-card" : ""}`}>
+              <div class="flex items-start justify-between gap-4">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-3">
+                    <span class="action-ico" aria-hidden="true">{t.icon}</span>
+                    <div class="action-title text-base font-semibold text-slate-900">
+                      {t.label}
+                    </div>
+                  </div>
+
+                  {t.desc ? <p class="mt-2 text-sm text-slate-600">{t.desc}</p> : null}
+
+                  <div class="mt-4 text-xs text-slate-600 underline-offset-4 group-hover:underline">
+                    {t.tag}
+                  </div>
+                </div>
+
+                <span class="action-arrow text-xs font-medium text-slate-500">→</span>
+              </div>
+            </a>
+          ))}
+        </div>
+      </section>
+
+      {hasNeighbourhoodTeaser ? (
+        <section id="neighbourhoods">
+          <h2 class="text-base font-semibold text-slate-900">Neighbourhoods in {cityPretty}</h2>
+
+          <div class="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {neighbourhoodCards.map((n) => (
+              <a
+                href={`/${city}/${s(n.neighbourhood_slug)}`}
+                class="action-row group block focus:outline-none"
+              >
+                <div class="flex items-start justify-between gap-4">
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-3">
+                      <span class="action-ico" aria-hidden="true">📍</span>
+                      <div class="action-title text-base font-semibold text-slate-900">
+                        {s(n.neighbourhood_name)}
+                      </div>
+                    </div>
+
+                    <p class="mt-2 text-sm text-slate-600">
+                      {s(n.card_subtitle) || "Explore this neighbourhood"}
+                    </p>
+
+                    <div class="mt-4 text-xs text-slate-600 underline-offset-4 group-hover:underline">
+                      View neighbourhood
+                    </div>
+                  </div>
+
+                  <span class="action-arrow text-xs font-medium text-slate-500">→</span>
+                </div>
+              </a>
+            ))}
+
+            <a
+              href={`/${city}/neighbourhoods`}
+              class="action-row group block focus:outline-none"
+            >
+              <div class="flex items-start justify-between gap-4">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-3">
+                    <span class="action-ico" aria-hidden="true">🗺️</span>
+                    <div class="action-title text-base font-semibold text-slate-900">
+                      All Neighbourhoods
+                    </div>
+                  </div>
+
+                  <p class="mt-2 text-sm text-slate-600">Explore all neighbourhoods</p>
+
+                  <div class="mt-4 text-xs text-slate-600 underline-offset-4 group-hover:underline">
+                    View all
+                  </div>
+                </div>
+
+                <span class="action-arrow text-xs font-medium text-slate-500">→</span>
+              </div>
+            </a>
+          </div>
+        </section>
+      ) : null}
+
+      {lifestyle && lifestyle.trim() ? (
+        <section id="lifestyle">
+          <Card>
+            <div class="text-xs uppercase tracking-widest text-slate-500">Lifestyle</div>
+            <h2 class="mt-1 text-base font-semibold text-slate-900">Living innnnn {cityPretty}</h2>
+
+            <div class="lifestyle-block">
+              {lifestyleRows.map((row) =>
+                row.kind === "h" ? (
+                  <div class="lifestyle-h text-sm font-semibold text-slate-900">{row.text}</div>
+                ) : (
+                  <p class="lifestyle-p text-sm text-slate-600">{row.text}</p>
+                )
+              )}
+            </div>
+          </Card>
+        </section>
+      ) : null}
+
+      <section id="next">
+        <Card>
+          <h2 class="text-base font-semibold text-slate-900">What’s next</h2>
+          <p class="mt-2 text-sm text-slate-600">
+            Browse listings above, then narrow down by neighbourhood, lifestyle, and price range.
+          </p>
+        </Card>
+      </section>
+
+      {regionSlug && regionPretty !== "BC" ? (
+        <section class="mt-2" id="explore-region">
+          <Card
+            class="border"
+            style={`background:${accent.a50}; border-color:${accent.a200};`}
+          >
+            <div>
+              <div class="text-xs uppercase tracking-widest text-slate-500">
+                Explore more
+              </div>
+
+              <h2 class="mt-1 text-base font-semibold text-slate-900">
+                Discover more in {regionPretty}
+              </h2>
+
+              <p class="mt-2 text-sm text-slate-600">
+                Browse other cities and market hubs across the {regionPretty} region.
+              </p>
+
+              <a
+                href={`/regions/${regionSlug}`}
+                class="region-cta-btn mt-4 inline-flex items-center rounded-xl px-4 py-2 text-sm font-semibold"
+              >
+                Browse {regionPretty}
+              </a>
+            </div>
+          </Card>
+        </section>
+      ) : null}
+    </div>
+  </div>
+</Layout>

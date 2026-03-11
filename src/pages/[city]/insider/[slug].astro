@@ -1,0 +1,1986 @@
+---
+import Layout from "../../../layouts/Layout.astro";
+import MarketChart from "../../../components/MarketChart.astro";
+import { fetchIssuesJoined } from "../../../lib/sheets";
+import { fetchSeriesFromTab } from "../../../lib/series";
+
+export const prerender = true;
+
+function titleCaseSlug(value = "") {
+  return String(value)
+    .split("-")
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+export async function getStaticPaths() {
+  const issues = await fetchIssuesJoined();
+
+  return issues.map((issue, idx) => {
+    const newer = idx > 0 ? issues[idx - 1] : null;
+    const older = idx < issues.length - 1 ? issues[idx + 1] : null;
+
+    return {
+      params: {
+        city: "fernie",
+        slug: issue.slug,
+      },
+      props: { issue, newer, older },
+    };
+  });
+}
+
+const { issue, newer, older } = Astro.props;
+const { city } = Astro.params;
+
+const citySlug = String(city ?? "fernie").trim().toLowerCase();
+const cityName =
+  String(issue?.city_name ?? "").trim() || titleCaseSlug(citySlug) || "Fernie";
+const siteTitle = `${cityName} Insider`;
+
+function normalizeSignalSpacing(s) {
+  return String(s ?? "")
+    .replace(/(\d+)([A-Za-z]+)/g, "$1 $2")
+    .replace(/([:;,])(\d)/g, "$1 $2")
+    .replace(/([A-Za-z])([:;,])(\d)/g, "$1$2 $3")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function singularizeSignalLabel(s) {
+  let text = normalizeSignalSpacing(s);
+
+  text = text.replace(/\b1\s+sales\b/gi, "1 sale");
+  text = text.replace(/\b1\s+listings\b/gi, "1 listing");
+  text = text.replace(/\b1\s+homes\b/gi, "1 home");
+  text = text.replace(/\b1\s+days\b/gi, "1 day");
+
+  return text;
+}
+
+const boldNums = (s) => {
+  const text = singularizeSignalLabel(s);
+
+  return text.replace(/\b\d+(\.\d+)?\b/g, (m, _dec, offset) => {
+    const next = text.slice(offset + m.length, offset + m.length + 2);
+    if (/^\s+[A-Za-z$]/.test(next)) {
+      return `<strong>${m}</strong>&nbsp;`;
+    }
+    return `<strong>${m}</strong>`;
+  });
+};
+
+const formatDate = (d) => {
+  const date = new Date(d);
+  return date
+    .toLocaleDateString("en-CA", {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    })
+    .replace(",", "");
+};
+
+function fmt(v) {
+  if (!Number.isFinite(v)) return "";
+  if (Math.abs(v) >= 1000) return String(Math.round(v));
+  if (Math.abs(v) >= 100) return v.toFixed(0);
+  if (Math.abs(v) >= 10) return v.toFixed(1);
+  return v.toFixed(2);
+}
+
+function rollingAverage_(values, windowSize = 8) {
+  const arr = Array.isArray(values) ? values : [];
+  const w = Math.max(1, Number(windowSize) || 1);
+
+  return arr.map((_, i) => {
+    const start = Math.max(0, i - w + 1);
+    const slice = arr.slice(start, i + 1).filter((v) => Number.isFinite(v));
+    if (!slice.length) return null;
+    return slice.reduce((sum, v) => sum + v, 0) / slice.length;
+  });
+}
+
+function normalizeHeading(value) {
+  return String(value ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/[’']/g, "")
+    .replace(/\s+/g, " ");
+}
+
+function firstNonEmpty(...values) {
+  for (const value of values) {
+    if (String(value ?? "").trim()) return String(value).trim();
+  }
+  return "";
+}
+
+function splitLines(value) {
+  return String(value ?? "")
+    .split(/\r?\n|•/g)
+    .map((v) => v.trim())
+    .filter(Boolean);
+}
+
+function extractSignalsFromText(signalList = []) {
+  const joined = signalList
+    .map((s) => singularizeSignalLabel(s))
+    .join(" | ")
+    .toLowerCase();
+
+  const getFirstNumber = (pattern) => {
+    const match = joined.match(pattern);
+    return match ? Number(match[1]) : null;
+  };
+
+  return {
+    newListings: getFirstNumber(/(\d+(?:\.\d+)?)\s+new listings?/),
+    sales: getFirstNumber(/(\d+(?:\.\d+)?)\s+sales?/),
+    overAsk: getFirstNumber(/(\d+(?:\.\d+)?)\s+over ask/),
+    underAsk: getFirstNumber(/(\d+(?:\.\d+)?)\s+under ask/),
+    expired: getFirstNumber(/(\d+(?:\.\d+)?)\s+expired/),
+    cancelled: getFirstNumber(/(\d+(?:\.\d+)?)\s+cancelled/),
+  };
+}
+
+function inferMarketScore(signalList = []) {
+  const stats = extractSignalsFromText(signalList);
+
+  let score = 6;
+
+  if (Number.isFinite(stats.newListings) && Number.isFinite(stats.sales)) {
+    if (stats.newListings > stats.sales) score -= 1;
+    if (stats.newListings >= stats.sales + 2) score -= 1;
+    if (stats.sales > stats.newListings) score += 1;
+  }
+
+  if (Number.isFinite(stats.underAsk) && stats.underAsk > 0) score -= 1;
+  if (Number.isFinite(stats.overAsk) && stats.overAsk > 0) score += 1;
+  if (Number.isFinite(stats.expired) && stats.expired > 0) score -= 1;
+  if (Number.isFinite(stats.cancelled) && stats.cancelled > 0) score -= 0.5;
+
+  score = Math.max(0, Math.min(10, Math.round(score)));
+
+  let lean = "Balanced market.";
+  if (score <= 3) lean = "Buyer market.";
+  else if (score <= 5) lean = "Balanced market, leaning buyer.";
+  else if (score <= 7) lean = "Balanced market.";
+  else lean = "Seller-leaning market.";
+
+  return { score, lean };
+}
+
+function expandSignalPill(signal) {
+  const text = singularizeSignalLabel(signal);
+  if (!text) return [];
+
+  const pieces = [];
+  const parenMatches = [...text.matchAll(/\(([^)]+)\)/g)].map((m) => m[1].trim());
+  const base = text.replace(/\(([^)]+)\)/g, "").trim();
+
+  if (base) {
+    const baseParts = base
+      .split(/\s+-\s+|•| · /g)
+      .map((part) => singularizeSignalLabel(part))
+      .filter(Boolean);
+    pieces.push(...baseParts);
+  }
+
+  pieces.push(...parenMatches.map((p) => singularizeSignalLabel(p)));
+
+  return pieces.filter(Boolean);
+}
+
+function parseOptionalNumber(value) {
+  const text = String(value ?? "").trim();
+  if (!text) return null;
+  const n = Number(text);
+  return Number.isFinite(n) ? n : null;
+}
+
+function stripTags(value = "") {
+  return String(value)
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<\/p>/gi, " ")
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function escapeHtml(value = "") {
+  return String(value)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function parseListingParts(text = "") {
+  const clean = stripTags(text);
+
+  const saleMatch = clean.match(
+    /^(.*?)\s+-\s+(\$[\d,]+(?:\.\d+)?)\s*\(listed\s+(\$[\d,]+(?:\.\d+)?)\)\s*-\s*(\d+\s+DOM.*)$/i
+  );
+  if (saleMatch) {
+    return {
+      type: "sale",
+      address: saleMatch[1].trim(),
+      price: saleMatch[2].trim(),
+      listedPrice: saleMatch[3].trim(),
+      dom: saleMatch[4].trim(),
+    };
+  }
+
+  const priceCutMatch = clean.match(
+    /^(.*?)\s+-\s+(\$[\d,]+(?:\.\d+)?)\s*[→>-]+\s*(\$[\d,]+(?:\.\d+)?)(.*)$/i
+  );
+  if (priceCutMatch) {
+    return {
+      type: "pricecut",
+      address: priceCutMatch[1].trim(),
+      oldPrice: priceCutMatch[2].trim(),
+      newPrice: priceCutMatch[3].trim(),
+      tail: priceCutMatch[4].trim(),
+    };
+  }
+
+  const listingMatch = clean.match(/^(.*?)\s+-\s+(\$[\d,]+(?:\.\d+)?)(.*)$/i);
+  if (listingMatch) {
+    return {
+      type: "listing",
+      address: listingMatch[1].trim(),
+      price: listingMatch[2].trim(),
+      tail: listingMatch[3].trim(),
+    };
+  }
+
+  return {
+    type: "plain",
+    address: clean,
+  };
+}
+
+function upgradeLinkedParagraphs(html = "", kind = "listing") {
+  const transformLinkedBlock = (href, inner) => {
+    const parsed = parseListingParts(inner);
+
+    if (kind === "sale" && parsed.type === "sale") {
+      return `
+<a class="listingRow saleRow" href="${href}">
+  <span class="listingMain">
+    <span class="listingAddress">${escapeHtml(parsed.address)}</span>
+    <span class="listingMeta">(listed ${escapeHtml(parsed.listedPrice)}) · ${escapeHtml(parsed.dom)}</span>
+  </span>
+  <span class="listingPrice">${escapeHtml(parsed.price)}</span>
+</a>`.trim();
+    }
+
+    if (kind === "pricecut" && parsed.type === "pricecut") {
+      const oldNum = Number(String(parsed.oldPrice).replace(/[$,]/g, ""));
+      const newNum = Number(String(parsed.newPrice).replace(/[$,]/g, ""));
+      const cutAmount =
+        Number.isFinite(oldNum) && Number.isFinite(newNum) && oldNum > newNum
+          ? `- $${(oldNum - newNum).toLocaleString("en-CA")}`
+          : "";
+
+      return `
+<a class="listingRow priceCutRow" href="${href}">
+  <span class="listingMain">
+    <span class="listingAddress">${escapeHtml(parsed.address)}</span>
+    <span class="listingMeta">${escapeHtml(parsed.oldPrice)} → ${escapeHtml(parsed.newPrice)}</span>
+  </span>
+  <span class="listingPrice">${escapeHtml(cutAmount || parsed.newPrice)}</span>
+</a>`.trim();
+    }
+
+    if (parsed.type === "listing") {
+      return `
+<a class="listingRow" href="${href}">
+  <span class="listingMain">
+    <span class="listingAddress">${escapeHtml(parsed.address)}</span>
+  </span>
+  <span class="listingPrice">${escapeHtml(parsed.price)}</span>
+</a>`.trim();
+    }
+
+    return `
+<a class="listingRow" href="${href}">
+  <span class="listingMain">
+    <span class="listingAddress">${escapeHtml(parsed.address)}</span>
+  </span>
+</a>`.trim();
+  };
+
+  let out = String(html);
+
+  // Paragraph-wrapped linked entries
+  out = out.replace(
+    /<p>\s*(?:<strong>\s*)?<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>\s*(?:<\/strong>\s*)?<\/p>/gi,
+    (_match, href, inner) => transformLinkedBlock(href, inner)
+  );
+
+  // List-item linked entries
+  out = out.replace(
+    /<li>\s*(?:<strong>\s*)?<a[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>\s*(?:<\/strong>\s*)?<\/li>/gi,
+    (_match, href, inner) => {
+      return `<li class="listingListItem">${transformLinkedBlock(href, inner)}</li>`;
+    }
+  );
+
+  return out;
+}
+
+function renderEditorialSectionHtml(section) {
+  const heading = normalizeHeading(section?.h);
+  const html = String(section?.html ?? "");
+
+  if (heading.includes("sales that explain the market")) {
+    return upgradeLinkedParagraphs(html, "sale");
+  }
+
+  if (
+    heading.includes("price discovery") ||
+    heading.includes("price moves") ||
+    heading.includes("prices are adjusting") ||
+    heading.includes("price cuts") ||
+    heading.includes("the board")
+  ) {
+    return upgradeLinkedParagraphs(html, "pricecut");
+  }
+
+  if (
+    heading.includes("new listings worth noting") ||
+    heading === "new listings" ||
+    heading.includes("new listings")
+  ) {
+    return upgradeLinkedParagraphs(html, "listing");
+  }
+
+  return html;
+}
+
+function sectionToneClass(section) {
+  const heading = normalizeHeading(section?.h);
+
+  if (
+    heading.includes("price discovery") ||
+    heading.includes("price moves") ||
+    heading.includes("prices are adjusting") ||
+    heading.includes("price cuts") ||
+    heading.includes("the board")
+  ) {
+    return "editorialSection editorialSection-pricecuts";
+  }
+
+  if (
+    heading.includes("new listings worth noting") ||
+    heading === "new listings" ||
+    heading.includes("new listings")
+  ) {
+    return "editorialSection editorialSection-listings";
+  }
+
+  if (heading.includes("sales that explain the market")) {
+    return "editorialSection editorialSection-sales";
+  }
+
+  return "";
+}
+
+function displaySectionHeading(section) {
+  const heading = normalizeHeading(section?.h);
+  if (heading.includes("the board")) return "Price cuts this week";
+  return section?.h || "";
+}
+
+function getSectionFooterData(section) {
+  const heading = normalizeHeading(section?.h);
+
+  if (
+    heading.includes("new listings worth noting") ||
+    heading === "new listings" ||
+    heading.includes("new listings")
+  ) {
+    return {
+      href: `/${citySlug}`,
+      label: `View all ${cityName} listings →`,
+    };
+  }
+
+  if (
+    heading.includes("price discovery") ||
+    heading.includes("price moves") ||
+    heading.includes("prices are adjusting") ||
+    heading.includes("price cuts") ||
+    heading.includes("the board")
+  ) {
+    return {
+      href: `/${citySlug}/price-drops`,
+      label: `View all ${cityName} price drops →`,
+    };
+  }
+
+  if (heading.includes("sales that explain the market")) {
+    return {
+      href: `/${citySlug}`,
+      label: `Browse more ${cityName} listings →`,
+    };
+  }
+
+  return null;
+}
+
+let inv = { labels: [], values: [] };
+let sales = { labels: [], values: [] };
+
+try {
+  inv = await fetchSeriesFromTab("series_inventory", {
+    cutoffDate: issue.date,
+  });
+
+  sales = await fetchSeriesFromTab("series_sales", {
+    cutoffDate: issue.date,
+  });
+} catch (e) {
+  inv = { labels: [], values: [] };
+  sales = { labels: [], values: [] };
+}
+const invFull = {
+  labels: inv.labels ?? [],
+  values: inv.values ?? [],
+};
+
+const salesRaw = {
+  labels: sales.labels ?? [],
+  values: sales.values ?? [],
+};
+
+const salesSmooth = {
+  labels: sales.labels ?? [],
+  values: rollingAverage_(sales.values ?? [], 8),
+};
+
+const invFullHigh = invFull.values.length ? Math.max(...invFull.values) : null;
+const invFullLow = invFull.values.length ? Math.min(...invFull.values) : null;
+const invFullCurrent = invFull.values.length
+  ? invFull.values[invFull.values.length - 1]
+  : null;
+
+const smoothSalesValues = salesSmooth.values.filter((v) => Number.isFinite(v));
+
+const salesFullHigh = smoothSalesValues.length
+  ? Math.max(...smoothSalesValues)
+  : null;
+const salesFullLow = smoothSalesValues.length
+  ? Math.min(...smoothSalesValues)
+  : null;
+const salesFullCurrent = salesSmooth.values.length
+  ? salesSmooth.values[salesSmooth.values.length - 1]
+  : null;
+
+const sections = Array.isArray(issue.sections) ? issue.sections : [];
+const issueSignals = Array.isArray(issue.signals) ? issue.signals : [];
+
+const inferredScore = inferMarketScore(issueSignals);
+
+const explicitMarketScore =
+  parseOptionalNumber(issue.marketScore) ??
+  parseOptionalNumber(issue.market_score);
+
+const marketScoreValue = Math.max(
+  0,
+  Math.min(10, explicitMarketScore ?? inferredScore.score)
+);
+
+const marketScoreText = `${marketScoreValue} / 10`;
+
+const marketScoreSummary = firstNonEmpty(
+  issue.marketLean,
+  issue.market_lean,
+  inferredScore.lean
+);
+
+const marketScorePercent = `${(marketScoreValue / 10) * 100}%`;
+
+const takeawayText = firstNonEmpty(
+  issue.takeaway,
+  issue.oneMinuteTakeaway,
+  issue.one_minute_takeaway,
+  issue.dek
+);
+
+const issueReadTime = firstNonEmpty(issue.readTime, issue.read_time, "4 min read");
+
+const normalizedSignals = issueSignals
+  .map((s) => singularizeSignalLabel(s))
+  .filter(Boolean);
+
+const signalPillItems = [];
+let signalMetaText = "";
+let signalWatchText = "";
+
+for (const signal of normalizedSignals) {
+  const lower = signal.toLowerCase();
+
+  if (lower.startsWith("watch:")) {
+    signalWatchText = singularizeSignalLabel(
+      signal.replace(/^watch:\s*/i, "").trim()
+    );
+    continue;
+  }
+
+  if (
+    lower.includes("expired") ||
+    lower.includes("cancelled") ||
+    lower.includes("canceled")
+  ) {
+    signalMetaText = singularizeSignalLabel(signal);
+    continue;
+  }
+
+  signalPillItems.push(...expandSignalPill(signal));
+}
+
+const sectionMap = new Map();
+const usedIndices = new Set();
+
+sections.forEach((section, idx) => {
+  const key = normalizeHeading(section?.h);
+  if (key && !sectionMap.has(key)) sectionMap.set(key, idx);
+});
+
+function getSectionByNames(names = []) {
+  for (const name of names) {
+    const idx = sectionMap.get(normalizeHeading(name));
+    if (idx != null && !usedIndices.has(idx)) {
+      usedIndices.add(idx);
+      return sections[idx];
+    }
+  }
+  return null;
+}
+
+function getSectionByIncludes(phrases = []) {
+  for (let i = 0; i < sections.length; i++) {
+    if (usedIndices.has(i)) continue;
+    const heading = normalizeHeading(sections[i]?.h);
+    const hit = phrases.some((phrase) =>
+      heading.includes(normalizeHeading(phrase))
+    );
+    if (hit) {
+      usedIndices.add(i);
+      return sections[i];
+    }
+  }
+  return null;
+}
+
+const whatHappenedSection =
+  getSectionByNames(["What happened"]) ||
+  getSectionByIncludes(["what happened"]);
+
+const salesExplainSection =
+  getSectionByNames(["Sales that explain the market"]) ||
+  getSectionByIncludes(["sales that explain the market"]);
+
+const priceDiscoverySection =
+  getSectionByNames([
+    "Price cuts this week",
+    "Price discovery in action",
+    "Where prices are adjusting",
+    "Price moves this week",
+    "The Board",
+  ]) ||
+  getSectionByIncludes([
+    "price cuts",
+    "price discovery",
+    "price moves",
+    "prices are adjusting",
+    "the board",
+  ]);
+
+const newListingsSection =
+  getSectionByNames(["New listings worth noting"]) ||
+  getSectionByIncludes(["new listings worth noting", "new listings"]);
+
+const watchlistSection =
+  getSectionByNames(["Watchlist", "The Insider Watchlist"]) ||
+  getSectionByIncludes(["watchlist"]);
+
+const nextWeekSection =
+  getSectionByNames(["Next week I'm watching", "Next week I’m watching"]) ||
+  getSectionByIncludes(["next week im watching", "next week i’m watching"]);
+
+const myTakeSection =
+  getSectionByNames(["My take"]) ||
+  getSectionByIncludes(["my take"]);
+
+const takeawaySection =
+  getSectionByNames(["1-Minute Takeaway", "1 Minute Takeaway", "Bottom line"]) ||
+  getSectionByIncludes(["1-minute takeaway", "1 minute takeaway", "bottom line"]);
+
+const remainingSections = sections.filter((_, idx) => !usedIndices.has(idx));
+
+const orderedSections = [
+  whatHappenedSection,
+  salesExplainSection,
+  priceDiscoverySection,
+  newListingsSection,
+  watchlistSection,
+  nextWeekSection,
+  myTakeSection,
+  takeawaySection,
+  ...remainingSections,
+].filter(Boolean);
+
+const filteredOrderedSections = orderedSections.filter(
+  (section) =>
+    !["1-minute takeaway", "1 minute takeaway", "bottom line"].includes(
+      normalizeHeading(section?.h)
+    )
+);
+
+const fallbackSignalOfWeekTitle = "Signal of the Week";
+const fallbackSignalOfWeekBody =
+  normalizedSignals[0] ||
+  firstNonEmpty(
+    issue.dek,
+    "Buyers are showing up - they’re just choosing carefully."
+  );
+
+const signalOfWeekTitle = firstNonEmpty(
+  issue.signalOfWeekTitle,
+  issue.signal_of_week_title,
+  fallbackSignalOfWeekTitle
+);
+
+const signalOfWeekBody = firstNonEmpty(
+  issue.signalOfWeekBody,
+  issue.signal_of_week_body,
+  fallbackSignalOfWeekBody
+);
+
+const watchlistItems =
+  Array.isArray(issue.watchlist) && issue.watchlist.length
+    ? issue.watchlist
+    : Array.isArray(issue.watch_list) && issue.watch_list.length
+      ? issue.watch_list
+      : splitLines(issue.watchlistText || issue.watchlist_text || "");
+
+const dataNotesText = firstNonEmpty(
+  issue.dataNotes,
+  issue.data_notes,
+  `Data sourced from MLS activity for the week ending ${formatDate(
+    issue.date
+  )}. Numbers reflect the ${cityName} market unless otherwise noted.`
+);
+---
+<Layout>
+  <Fragment slot="head">
+    <title>{`Issue ${issue.number} - ${siteTitle}`}</title>
+    <meta name="description" content={issue.dek} />
+  </Fragment>
+
+  <style>
+  :global(body){
+    background:#f7f4ee;
+  }
+
+  :root{
+    --card: #ffffff;
+    --line: rgba(0,0,0,.10);
+    --radius: 18px;
+    --shadow: 0 10px 28px rgba(0,0,0,.06);
+  }
+
+  .divider{
+    height:1px;
+    background: rgba(0,0,0,.10);
+    margin: 14px 0 22px;
+  }
+
+  .page{
+    padding-bottom: 56px;
+  }
+
+  .briefingCard{
+    margin:0 0 22px;
+    padding:42px;
+    border:1px solid var(--line);
+    border-radius:26px;
+    background:
+      linear-gradient(
+        180deg,
+        rgba(255,255,255,.98),
+        rgba(247,243,235,.98)
+      );
+    box-shadow: 0 18px 42px rgba(0,0,0,.05);
+  }
+
+  .briefingMeta{
+    display:flex;
+    flex-wrap:wrap;
+    gap:8px;
+    align-items:center;
+    margin:0 0 12px;
+    font-size:.78rem;
+    line-height:1.2;
+    letter-spacing:.12em;
+    text-transform:uppercase;
+    opacity:.70;
+  }
+
+  .briefingKicker{
+    font-weight:800;
+    opacity:.96;
+  }
+
+  .metaSep{
+    opacity:.45;
+  }
+
+  .briefingTitle{
+    margin:0 0 26px;
+    max-width:28ch;
+    font-size:clamp(2.1rem, 5vw, 3.4rem);
+    line-height:1.04;
+    letter-spacing:-.035em;
+    font-weight:800;
+    text-wrap:balance;
+    color:#1f1d1a;
+  }
+
+  .takeawayBlock{
+    margin:0 0 16px;
+    padding:14px 16px;
+    border-radius:18px;
+    border:1px solid rgba(0,0,0,.06);
+    background:rgba(255,255,255,.82);
+  }
+
+  .sectionLabel{
+    margin:0 0 6px;
+    font-size:.72rem;
+    line-height:1.1;
+    font-weight:800;
+    letter-spacing:.12em;
+    text-transform:uppercase;
+    opacity:.65;
+  }
+
+  .takeawayText{
+    margin:0;
+    font-size:1.04rem;
+    line-height:1.6;
+    opacity:.94;
+    max-width:64ch;
+  }
+
+  .briefingGrid{
+    display:grid;
+    grid-template-columns:1fr 1fr;
+    gap:18px;
+    align-items:stretch;
+  }
+
+  .briefingGrid > .briefBlock{
+    display:flex;
+    flex-direction:column;
+    height:100%;
+  }
+
+  .scoreNote{
+    margin-top:auto;
+    padding-top:10px;
+    font-size:.95rem;
+    line-height:1.55;
+    opacity:.80;
+  }
+
+  .signalNote{
+    margin-top:auto;
+    padding-top:10px;
+    border-top:1px solid rgba(0,0,0,.06);
+    font-size:.94rem;
+    line-height:1.45;
+    opacity:.84;
+  }
+
+  .briefBlock{
+    border:1px solid rgba(0,0,0,.07);
+    border-radius:18px;
+    background:rgba(255,255,255,.80);
+    padding:14px;
+  }
+
+  .scoreScale{
+    margin-top:4px;
+  }
+
+  .scoreScaleLabels{
+    display:flex;
+    justify-content:space-between;
+    gap:10px;
+    margin:0 0 8px;
+    font-size:.9rem;
+    opacity:.68;
+  }
+
+  .scoreTrackWrap{
+    position:relative;
+    padding-top:18px;
+    margin:0 0 10px;
+  }
+
+  .scoreTrack{
+    position:relative;
+    height:8px;
+    border-radius:999px;
+    overflow:visible;
+    background: linear-gradient(
+      90deg,
+      #c85c62 0%,
+      #d87458 18%,
+      #e0a12b 38%,
+      #c5be64 52%,
+      #91b879 72%,
+      #5fa267 100%
+    );
+  }
+
+  .scoreMarker{
+    position:absolute;
+    top:-10px;
+    left:var(--score-pos);
+    transform:translateX(-50%);
+    display:flex;
+    flex-direction:column;
+    align-items:center;
+    pointer-events:none;
+  }
+
+  .scoreBubble{
+    display:inline-flex;
+    align-items:center;
+    justify-content:center;
+    min-width:62px;
+    padding:6px 10px;
+    border-radius:999px;
+    border:1px solid rgba(0,0,0,.10);
+    background:rgba(255,255,255,.96);
+    box-shadow:0 2px 8px rgba(0,0,0,.06);
+    font-size:.95rem;
+    line-height:1;
+    font-weight:800;
+    color:inherit;
+  }
+
+  .scoreNeedle{
+    width:2px;
+    height:14px;
+    margin-top:4px;
+    border-radius:999px;
+    background:rgba(0,0,0,.45);
+  }
+
+  .signalPills{
+    display:flex;
+    flex-wrap:wrap;
+    gap:8px;
+  }
+
+  .signalPill{
+    display:inline-flex;
+    align-items:center;
+    padding:7px 10px;
+    border-radius:999px;
+    border:1px solid rgba(0,0,0,.08);
+    background:rgba(247,244,238,.92);
+    font-size:.88rem;
+    line-height:1.15;
+    font-weight:650;
+    max-width:100%;
+    white-space:nowrap;
+  }
+
+  .signalMeta{
+    margin-top:10px;
+    font-size:.88rem;
+    line-height:1.35;
+    opacity:.68;
+  }
+
+  .signalNote strong{
+    font-weight:800;
+  }
+
+  .briefingNote{
+    margin:12px 2px 0;
+    font-size:.86rem;
+    line-height:1.45;
+    opacity:.60;
+  }
+
+  .layout{
+    display:grid;
+    grid-template-columns:1fr;
+    gap:18px;
+  }
+
+  @media (min-width: 920px){
+    .layout{
+      grid-template-columns:minmax(0, 1.75fr) minmax(280px, .85fr);
+      align-items:start;
+    }
+  }
+
+  .card{
+    border:1px solid var(--line);
+    background: var(--card);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    overflow:hidden;
+  }
+
+  .section{
+    padding:18px;
+    border-top:1px solid rgba(0,0,0,.06);
+  }
+
+  .section:first-child{
+    border-top:0;
+  }
+
+  .sectionHeader{
+    margin:0 0 8px;
+    font-size:1.06rem;
+    font-weight:760;
+    letter-spacing:-0.01em;
+  }
+
+  .section p{
+    margin:0;
+    line-height:1.75;
+    font-size:1.02rem;
+    opacity:.92;
+  }
+
+  .section p + p{
+    margin-top:10px;
+  }
+
+  .section ul{
+    margin:10px 0 0;
+    padding-left:18px;
+    line-height:1.72;
+    opacity:.92;
+  }
+
+  .section li{
+    margin:0 0 6px;
+  }
+
+  .section strong{
+    font-weight:700;
+  }
+
+  .callout{
+    background:rgba(213,193,162,.22);
+    border:1px solid rgba(0,0,0,.10);
+    border-radius:14px;
+    padding:14px;
+    margin-top:10px;
+  }
+
+  .signalWeek{
+    background:linear-gradient(
+      180deg,
+      rgba(213,193,162,.20),
+      rgba(213,193,162,.11)
+    );
+  }
+
+  .signalWeekBody{
+    margin:0;
+    line-height:1.6;
+    font-size:1.04rem;
+    opacity:.94;
+  }
+
+  .signalWeekBody strong{
+    font-weight:800;
+  }
+
+  .watchlistList{
+    margin:0;
+    padding-left:18px;
+    line-height:1.75;
+  }
+
+  .watchlistList li{
+    margin:0 0 8px;
+  }
+
+  .watchlistIntro{
+    margin:0 0 10px;
+    opacity:.82;
+    line-height:1.6;
+  }
+
+  .pulseIntro{
+    margin:0 0 12px;
+    opacity:.82;
+    line-height:1.6;
+  }
+
+  .pulseStack{
+    display:grid;
+    gap:16px;
+  }
+
+  .pulseBlock{
+    padding:0;
+  }
+
+  .pulseHead{
+    display:flex;
+    align-items:baseline;
+    justify-content:space-between;
+    gap:10px;
+    margin-bottom:8px;
+  }
+
+  .pulseName{
+    margin:0;
+    font-weight:760;
+    letter-spacing:-0.01em;
+    font-size:1rem;
+  }
+
+  .pulseMeta{
+    margin:0;
+    font-size:.9rem;
+    opacity:.70;
+    white-space:nowrap;
+  }
+
+  .pulseValue{
+    margin:0 0 4px;
+    font-size:.92rem;
+    opacity:.78;
+  }
+
+  .pulseDivider{
+    height:1px;
+    background: rgba(0,0,0,.06);
+    margin:2px 0 0;
+  }
+
+  :global(.chart-card){
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    box-shadow: none;
+  }
+
+  :global(.chart-title){
+    display:none;
+  }
+
+  :global(.chart-wrap){
+    position: relative;
+    width: 100%;
+    min-height: 280px;
+  }
+
+  :global(.chart-wrap canvas){
+    display:block;
+    width:100%;
+    height:100%;
+    cursor:crosshair;
+  }
+
+  .railStack{
+    display:grid;
+    gap:18px;
+    align-content:start;
+  }
+
+  .rail .block{
+    padding:16px;
+  }
+
+  .rail .block + .block{
+    border-top:1px solid rgba(0,0,0,.06);
+  }
+
+  .railTitle{
+    margin:0 0 10px;
+    font-size:.95rem;
+    font-weight:760;
+    letter-spacing:-0.01em;
+  }
+
+  .railCopy{
+    opacity:.86;
+    line-height:1.45;
+  }
+
+  .railStats{
+    display:grid;
+    gap:0;
+    margin-top:8px;
+  }
+
+  .railStat{
+    display:flex;
+    justify-content:space-between;
+    align-items:baseline;
+    gap:12px;
+    padding:10px 0;
+    border-top:1px solid rgba(0,0,0,.06);
+  }
+
+  .railStat:first-child{
+    border-top:0;
+    padding-top:0;
+  }
+
+  .railStatLabel{
+    font-size:.92rem;
+    line-height:1.35;
+    opacity:.72;
+  }
+
+  .railStat strong{
+    font-size:1rem;
+    font-weight:760;
+    letter-spacing:-0.01em;
+    white-space:nowrap;
+  }
+
+  .formRow{
+    display:flex;
+    flex-direction:column;
+    gap:10px;
+    margin-top:10px;
+  }
+
+  @media (min-width:560px){
+    .formRow{
+      flex-direction:row;
+      align-items:stretch;
+    }
+  }
+
+  .input{
+    flex:1 1 auto;
+    min-width:0;
+    padding:11px 12px;
+    border-radius:12px;
+    border:1px solid var(--line);
+    background:#fff;
+    font-size:1rem;
+    outline:none;
+  }
+
+  .input:focus{
+    box-shadow:0 0 0 3px rgba(0,0,0,.06);
+  }
+
+  .submit{
+    flex:0 0 auto;
+    white-space:nowrap;
+    padding:11px 14px;
+    border-radius:12px;
+    border:1px solid var(--line);
+    background:rgba(0,0,0,.03);
+    font-weight:650;
+    cursor:pointer;
+    text-align:center;
+  }
+
+  .small{
+    margin-top:8px;
+    font-size:.92rem;
+    opacity:.70;
+    line-height:1.35;
+  }
+
+  .dataNotes{
+    margin-top:16px;
+    padding:14px 16px;
+    border:1px solid var(--line);
+    border-radius:16px;
+    background: rgba(0,0,0,.02);
+  }
+
+  .dataNotes p{
+    margin:0;
+    font-size:.94rem;
+    line-height:1.55;
+    opacity:.78;
+  }
+
+  .bottomNav{
+    display:flex;
+    gap:10px;
+    flex-wrap:wrap;
+    margin-top:16px;
+  }
+
+  .navLink{
+    display:inline-block;
+    padding:10px 12px;
+    border-radius:12px;
+    border:1px solid var(--line);
+    background:rgba(0,0,0,.02);
+    text-decoration:none;
+    color:inherit;
+  }
+
+  .navLink:hover{
+    background:rgba(0,0,0,.04);
+  }
+
+  .editorialSection{
+    position:relative;
+  }
+
+  .editorialSection :global(.listingRow),
+  .editorialSection :global(.listingRow:visited){
+    color:inherit;
+    text-decoration:none;
+    display:flex;
+    align-items:flex-start;
+    justify-content:space-between;
+    gap:16px;
+    padding:6px 0;
+    transition:background .15s ease;
+  }
+
+  .editorialSection :global(.listingRow:hover),
+  .editorialSection :global(.listingRow:focus){
+    background:rgba(0,0,0,.018);
+  }
+
+  .editorialSection :global(.listingRow:first-child){
+    margin-top:10px;
+  }
+
+  .editorialSection :global(.listingMain){
+    display:flex;
+    flex-direction:column;
+    gap:2px;
+    min-width:0;
+  }
+
+  .editorialSection :global(.listingAddress),
+  .editorialSection :global(.listingAddress:visited){
+    color:#111827;
+    font-weight:760;
+    letter-spacing:-0.01em;
+    line-height:1.35;
+    text-decoration-line:underline;
+    text-decoration-thickness:1px;
+    text-underline-offset:2px;
+    text-decoration-color:rgba(15, 23, 42, 0.16);
+    transition:text-decoration-color .18s ease, opacity .18s ease;
+  }
+
+  .editorialSection :global(.listingRow:hover .listingAddress),
+  .editorialSection :global(.listingRow:focus .listingAddress),
+  .editorialSection :global(.listingRow:focus-visible .listingAddress){
+    text-decoration-color:rgba(15, 23, 42, 0.34);
+    opacity:0.98;
+  }
+
+  .editorialSection :global(.listingMeta){
+    font-size:.9rem;
+    line-height:1.4;
+    color:#6b7280;
+  }
+
+  .editorialSection :global(.listingPrice){
+    flex:0 0 auto;
+    white-space:nowrap;
+    font-weight:700;
+    letter-spacing:-0.01em;
+    line-height:1.2;
+    color:#111827;
+    text-align:right;
+  }
+
+  .editorialSection :global(.saleRow .listingMeta){
+    color:#5b6470;
+  }
+
+  .editorialSection :global(.listingListItem){
+    list-style:none;
+    margin:0;
+    padding:0;
+  }
+
+  .editorialSection :global(ul:has(.listingListItem)){
+    padding-left:0;
+    margin-left:0;
+  }
+
+  .editorialSection-pricecuts{
+    background:linear-gradient(
+      180deg,
+      rgba(255,255,255,1),
+      rgba(250,247,242,.92)
+    );
+  }
+
+  .editorialSection-pricecuts :global(.priceCutRow .listingPrice){
+    color:#8b1e1e;
+    font-weight:800;
+  }
+
+  .editorialSection-pricecuts :global(.priceCutRow .listingMeta){
+    color:#6b7280;
+  }
+
+  .editorialSection-sales{
+    background:linear-gradient(
+      180deg,
+      rgba(255,255,255,1),
+      rgba(247,243,235,.72)
+    );
+  }
+
+  .sectionFooter{
+    margin-top:12px;
+    padding-top:12px;
+    border-top:1px solid rgba(0,0,0,.08);
+  }
+
+  .sectionFooterLink{
+    display:inline-flex;
+    align-items:center;
+    gap:6px;
+    font-weight:700;
+    color:#111827;
+    text-decoration:underline;
+    text-underline-offset:3px;
+  }
+
+  .sectionFooterLink:hover{
+    text-decoration-thickness:2px;
+  }
+
+  @media (max-width: 900px){
+    .briefingGrid{
+      grid-template-columns:1fr;
+    }
+
+    .briefingTitle{
+      max-width:100%;
+      font-size:clamp(1.95rem, 10vw, 2.7rem);
+    }
+
+    .layout > section.card{
+      order:2;
+    }
+
+    .layout > aside.railStack{
+      order:1;
+    }
+
+    :global(.chart-wrap){
+      min-height:220px;
+    }
+  }
+
+  @media (max-width: 700px){
+    .briefingCard{
+      padding:10px;
+      border-radius:16px;
+      margin-bottom:12px;
+    }
+
+    .takeawayBlock{
+      padding:9px 10px;
+      border-radius:13px;
+      margin-bottom:10px;
+    }
+
+    .briefBlock{
+      padding:9px 10px;
+      border-radius:13px;
+    }
+
+    .briefingGrid{
+      gap:10px;
+    }
+
+    .briefingMeta{
+      margin-bottom:8px;
+      gap:6px;
+      font-size:.72rem;
+    }
+
+    .briefingTitle{
+      margin-bottom:12px;
+      font-size:clamp(1.82rem, 9vw, 2.35rem);
+      line-height:1.01;
+    }
+
+    .sectionLabel{
+      margin-bottom:5px;
+      font-size:.66rem;
+    }
+
+    .takeawayText{
+      font-size:.96rem;
+      line-height:1.46;
+    }
+
+    .scoreScaleLabels{
+      margin-bottom:7px;
+      font-size:.84rem;
+    }
+
+    .scoreTrackWrap{
+      padding-top:16px;
+      margin-bottom:8px;
+    }
+
+    .scoreTrack{
+      height:7px;
+    }
+
+    .scoreBubble{
+      min-width:56px;
+      padding:5px 9px;
+      font-size:.88rem;
+    }
+
+    .scoreNeedle{
+      height:12px;
+      margin-top:3px;
+    }
+
+    .scoreNote{
+      font-size:.9rem;
+      line-height:1.42;
+    }
+
+    .signalPills{
+      gap:6px;
+    }
+
+    .signalPill{
+      max-width:none;
+      white-space:nowrap;
+      padding:5px 8px;
+      font-size:.81rem;
+      line-height:1.05;
+    }
+
+    .signalMeta{
+      margin-top:7px;
+      font-size:.82rem;
+    }
+
+    .signalNote{
+      margin-top:7px;
+      padding-top:7px;
+      font-size:.88rem;
+      line-height:1.34;
+    }
+
+    .briefingNote{
+      margin-top:8px;
+      font-size:.8rem;
+    }
+
+    .section{
+      padding:12px;
+    }
+
+    .rail .block{
+      padding:12px;
+    }
+
+    .railStats{
+      margin-top:6px;
+    }
+
+    .railStat{
+      padding:8px 0;
+    }
+
+    .railStatLabel{
+      font-size:.86rem;
+    }
+
+    .railStat strong{
+      font-size:.92rem;
+    }
+
+    .pulseStack{
+      gap:12px;
+    }
+
+    .pulseHead{
+      gap:8px;
+      margin-bottom:6px;
+    }
+
+    .pulseName{
+      font-size:.95rem;
+    }
+
+    .pulseMeta{
+      font-size:.82rem;
+    }
+
+    .pulseIntro{
+      margin:0 0 9px;
+      line-height:1.45;
+    }
+
+    .pulseValue{
+      font-size:.88rem;
+      margin:0 0 2px;
+    }
+
+    :global(.chart-wrap){
+      min-height:185px;
+    }
+
+    .card{
+      border-radius:11px;
+    }
+
+    .bottomNav{
+      gap:8px;
+    }
+
+    .navLink{
+      padding:8px 9px;
+      border-radius:9px;
+    }
+
+    .editorialSection :global(.listingRow){
+      gap:10px;
+      padding:8px 0;
+    }
+
+    .editorialSection :global(.listingAddress){
+      font-size:.95rem;
+    }
+
+    .editorialSection :global(.listingMeta){
+      font-size:.84rem;
+    }
+
+    .editorialSection :global(.listingPrice){
+      font-size:.9rem;
+    }
+  }
+</style>
+
+  <main class="page">
+    <div class="container">
+      <section class="briefingCard">
+        <div class="briefingMeta">
+          <span class="briefingKicker">{`Issue ${issue.number}`}</span>
+          <span class="metaSep">•</span>
+          <span>{formatDate(issue.date)}</span>
+          <span class="metaSep">•</span>
+          <span>{issueReadTime}</span>
+        </div>
+
+        <h1 class="briefingTitle">{issue.title}</h1>
+
+        <div class="takeawayBlock">
+          <div class="sectionLabel">1-Minute Takeaway</div>
+          <p class="takeawayText">{takeawayText}</p>
+        </div>
+
+        <div class="briefingGrid">
+          <div class="briefBlock">
+            <div class="sectionLabel">{cityName} Market Score</div>
+
+            <div class="scoreScale">
+              <div class="scoreScaleLabels">
+                <span>Buyer</span>
+                <span>Seller</span>
+              </div>
+
+              <div class="scoreTrackWrap" style={`--score-pos:${marketScorePercent};`}>
+                <div class="scoreTrack"></div>
+                <div class="scoreMarker">
+                  <div class="scoreBubble">{marketScoreText}</div>
+                  <div class="scoreNeedle"></div>
+                </div>
+              </div>
+            </div>
+
+            <p class="scoreNote">{marketScoreSummary}</p>
+          </div>
+
+          <div class="briefBlock">
+            <div class="sectionLabel">Key Signals</div>
+
+            <div class="signalPills">
+              {signalPillItems.map((signal) => (
+                <span class="signalPill" set:html={boldNums(signal)}></span>
+              ))}
+            </div>
+
+            {signalMetaText ? (
+              <div class="signalMeta" set:html={boldNums(signalMetaText)}></div>
+            ) : null}
+
+            {signalWatchText ? (
+              <div class="signalNote">
+                <strong>Watch:</strong> <span set:html={boldNums(signalWatchText)}></span>
+              </div>
+            ) : null}
+          </div>
+        </div>
+
+        <div class="briefingNote">
+          Local real estate intelligence - weekly.
+        </div>
+      </section>
+
+      <div class="layout">
+        <section class="card">
+          <div class="section signalWeek">
+            <h2 class="sectionHeader">{signalOfWeekTitle}</h2>
+            <p class="signalWeekBody" set:html={boldNums(signalOfWeekBody)}></p>
+          </div>
+
+          {whatHappenedSection ? (
+            (() => {
+              const footer = getSectionFooterData(whatHappenedSection);
+              return (
+                <div class={`section ${sectionToneClass(whatHappenedSection)}`}>
+                  {whatHappenedSection.tone === "callout" ? (
+                    <div class="callout">
+                      <h2 class="sectionHeader">{displaySectionHeading(whatHappenedSection)}</h2>
+                      <div set:html={renderEditorialSectionHtml(whatHappenedSection)}></div>
+
+                      {footer ? (
+                        <div class="sectionFooter">
+                          <a class="sectionFooterLink" href={footer.href}>{footer.label}</a>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <Fragment>
+                      <h2 class="sectionHeader">{displaySectionHeading(whatHappenedSection)}</h2>
+                      <div set:html={renderEditorialSectionHtml(whatHappenedSection)}></div>
+
+                      {footer ? (
+                        <div class="sectionFooter">
+                          <a class="sectionFooterLink" href={footer.href}>{footer.label}</a>
+                        </div>
+                      ) : null}
+                    </Fragment>
+                  )}
+                </div>
+              );
+            })()
+          ) : null}
+
+          <div class="section">
+            <h2 class="sectionHeader">Market pulse</h2>
+          <p class="pulseIntro">
+  These charts show where the market stood at the date of issue - inventory, then sales momentum.
+</p>
+
+            <div class="pulseStack">
+              <div class="pulseBlock">
+                <div class="pulseHead">
+                  <div>
+                    <p class="pulseName">Inventory</p>
+                    <p class="pulseValue">
+                      {invFullCurrent == null ? "—" : `${fmt(invFullCurrent)} current`}
+                    </p>
+                  </div>
+                  <p class="pulseMeta">
+                    {invFullHigh == null ? "—" : `High ${fmt(invFullHigh)} · Low ${fmt(invFullLow)}`}
+                  </p>
+                </div>
+
+                <MarketChart
+                  chartId={`inventory-chart-${issue.slug}`}
+                  labels={invFull.labels}
+                  datasets={[
+                    {
+                      label: "Inventory",
+                      data: invFull.values,
+                      borderColor: "#2f5d50",
+                      backgroundColor: "rgba(47,93,80,0.12)",
+                      tension: 0.3,
+                      borderWidth: 3,
+                      pointRadius: 0,
+                      pointHoverRadius: 5,
+                      fill: false,
+                    },
+                  ]}
+                  defaultRange="6M"
+                  statMode="inventory"
+                  currentValue={invFullCurrent}
+                  highValue={invFullHigh}
+                  lowValue={invFullLow}
+                  yoyValue={
+                    invFull.values.length > 52 &&
+                    Number.isFinite(invFull.values[invFull.values.length - 1]) &&
+                    Number.isFinite(invFull.values[invFull.values.length - 53]) &&
+                    invFull.values[invFull.values.length - 53] !== 0
+                      ? ((invFull.values[invFull.values.length - 1] - invFull.values[invFull.values.length - 53]) /
+                          invFull.values[invFull.values.length - 53]) * 100
+                      : null
+                  }
+                  cyclePercent={
+                    invFullHigh != null &&
+                    invFullLow != null &&
+                    invFullCurrent != null &&
+                    invFullHigh !== invFullLow
+                      ? ((invFullCurrent - invFullLow) / (invFullHigh - invFullLow)) * 100
+                      : null
+                  }
+                  rangeLabel="6-month view"
+                  currentLabel="Current"
+                />
+              </div>
+
+              <div class="pulseDivider"></div>
+
+              <div class="pulseBlock">
+                <div class="pulseHead">
+                  <div>
+                    <p class="pulseName">Sales</p>
+                    <p class="pulseValue">
+                      {salesFullCurrent == null ? "—" : `${fmt(salesFullCurrent)} 8-week avg`}
+                    </p>
+                  </div>
+                  <p class="pulseMeta">
+                    {salesFullHigh == null ? "—" : `High ${fmt(salesFullHigh)} · Low ${fmt(salesFullLow)}`}
+                  </p>
+                </div>
+
+                <MarketChart
+                  chartId={`sales-chart-${issue.slug}`}
+                  title="Sales"
+                  labels={salesRaw.labels}
+                  datasets={[
+                    {
+                      label: "Inventory reference",
+                      data: invFull.values,
+                      borderColor: "rgba(0,0,0,0)",
+                      backgroundColor: "rgba(0,0,0,0)",
+                      borderWidth: 0,
+                      pointRadius: 0,
+                      pointHoverRadius: 0,
+                      fill: false,
+                    },
+                    {
+                      label: "Weekly sales",
+                      data: salesRaw.values,
+                      borderColor: "rgba(156,107,63,0.14)",
+                      backgroundColor: "rgba(156,107,63,0.04)",
+                      tension: 0.12,
+                      borderWidth: 1,
+                      pointRadius: 0,
+                      pointHoverRadius: 2,
+                      fill: false,
+                    },
+                    {
+                      label: "8-week average",
+                      data: salesSmooth.values,
+                      borderColor: "#9c6b3f",
+                      backgroundColor: "rgba(156,107,63,0.14)",
+                      tension: 0.35,
+                      borderWidth: 3,
+                      pointRadius: 0,
+                      pointHoverRadius: 5,
+                      fill: false,
+                    },
+                  ]}
+                  defaultRange="3Y"
+                  statMode="sales"
+                  statsDatasetIndex={2}
+                  compareDatasetIndex={0}
+                  currentValue={salesFullCurrent}
+                  yoyValue={
+                    salesSmooth.values.length > 52 &&
+                    Number.isFinite(salesSmooth.values[salesSmooth.values.length - 1]) &&
+                    Number.isFinite(salesSmooth.values[salesSmooth.values.length - 53]) &&
+                    salesSmooth.values[salesSmooth.values.length - 53] !== 0
+                      ? ((salesSmooth.values[salesSmooth.values.length - 1] -
+                          salesSmooth.values[salesSmooth.values.length - 53]) /
+                          salesSmooth.values[salesSmooth.values.length - 53]) * 100
+                      : null
+                  }
+                  absorptionRate={
+                    invFullCurrent != null &&
+                    salesFullCurrent != null &&
+                    invFullCurrent !== 0
+                      ? (salesFullCurrent / invFullCurrent) * 100
+                      : null
+                  }
+                  pressureLabel={
+                    invFullCurrent != null &&
+                    salesFullCurrent != null &&
+                    invFullCurrent !== 0
+                      ? (salesFullCurrent / invFullCurrent) * 100 < 10
+                        ? "Buyer market pressure is light."
+                        : (salesFullCurrent / invFullCurrent) * 100 <= 20
+                          ? "Balanced conditions."
+                          : "Seller pressure is building."
+                      : ""
+                  }
+                  rangeLabel="3-year view"
+                  currentLabel="8-week avg"
+                />
+              </div>
+            </div>
+          </div>
+                    {filteredOrderedSections
+            .filter((section) => section !== whatHappenedSection)
+            .map((s) => {
+              const footer = getSectionFooterData(s);
+
+              return (
+                <div class={`section ${sectionToneClass(s)}`}>
+                  {s.tone === "callout" ? (
+                    <div class="callout">
+                      <h2 class="sectionHeader">{displaySectionHeading(s)}</h2>
+                      <div set:html={renderEditorialSectionHtml(s)}></div>
+
+                      {footer ? (
+                        <div class="sectionFooter">
+                          <a class="sectionFooterLink" href={footer.href}>{footer.label}</a>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <Fragment>
+                      <h2 class="sectionHeader">{displaySectionHeading(s)}</h2>
+                      <div set:html={renderEditorialSectionHtml(s)}></div>
+
+                      {footer ? (
+                        <div class="sectionFooter">
+                          <a class="sectionFooterLink" href={footer.href}>{footer.label}</a>
+                        </div>
+                      ) : null}
+                    </Fragment>
+                  )}
+                </div>
+              );
+            })}
+
+          {!watchlistSection && watchlistItems.length ? (
+            <div class="section">
+              <h2 class="sectionHeader">Watchlist</h2>
+              <p class="watchlistIntro">
+                These are the listings, price bands, or market thresholds I’m watching as the next week unfolds.
+              </p>
+              <ul class="watchlistList">
+                {watchlistItems.map((item) => (
+                  <li set:html={boldNums(item)}></li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </section>
+
+        <aside class="railStack">
+          <div class="card rail">
+            <div class="block">
+              <div class="railTitle">Get the weekly text</div>
+
+              <div class="railCopy">
+                One message when a new issue lands.
+              </div>
+
+              <form method="POST" action="/api/subscribe" class="formRow">
+                <input
+                  class="input"
+                  type="tel"
+                  name="phone"
+                  inputmode="tel"
+                  autocomplete="tel"
+                  placeholder="Your mobile number"
+                  required
+                />
+
+                <button class="submit" type="submit">
+                  Keep me posted
+                </button>
+              </form>
+
+              <div class="small">
+                By submitting, you agree to receive occasional SMS updates. Reply STOP to unsubscribe.
+              </div>
+            </div>
+          </div>
+
+          <div class="card rail">
+            <div class="block">
+              <div class="railTitle">This week in numbers</div>
+
+              <div class="railStats">
+                <div class="railStat">
+                  <span class="railStatLabel">Market score</span>
+                  <strong>{marketScoreText}</strong>
+                </div>
+
+                <div class="railStat">
+                  <span class="railStatLabel">Inventory</span>
+                  <strong>{invFullCurrent == null ? "—" : fmt(invFullCurrent)}</strong>
+                </div>
+
+                <div class="railStat">
+                  <span class="railStatLabel">Sales avg</span>
+                  <strong>{salesFullCurrent == null ? "—" : fmt(salesFullCurrent)}</strong>
+                </div>
+
+                <div class="railStat">
+                  <span class="railStatLabel">Read time</span>
+                  <strong>{issueReadTime}</strong>
+                </div>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+
+      <div class="dataNotes">
+        <p>
+          <strong>Data notes.</strong> {dataNotesText}
+        </p>
+      </div>
+
+      <div class="bottomNav">
+        {older ? (
+          <a class="navLink" href={`/${citySlug}/insider/${older.slug}`}>← Previous</a>
+        ) : (
+          <span class="navLink" style="opacity:.40; cursor:default;">← Previous</span>
+        )}
+
+        {newer ? (
+          <a class="navLink" href={`/${citySlug}/insider/${newer.slug}`}>Next →</a>
+        ) : (
+          <span class="navLink" style="opacity:.40; cursor:default;">Next →</span>
+        )}
+
+        <a class="navLink" href={`/${citySlug}/insider`}>All issues</a>
+      </div>
+    </div>
+  </main>
+</Layout>
